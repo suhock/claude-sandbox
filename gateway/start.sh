@@ -41,12 +41,26 @@ iptables -A FORWARD -p tcp -j REJECT --reject-with tcp-reset
 iptables -A FORWARD -j REJECT --reject-with icmp-port-unreachable
 
 # --- SSH forwarding ---
-# Wait for claude container's sshd to be reachable before accepting connections
+# Wait for claude container's sshd to be reachable before accepting connections.
+# `nc -z claude 22` is not a usable gate: busybox nc exits 0 when the name fails
+# to resolve, and Docker's embedded DNS forwards unknown names upstream, where a
+# search-domain wildcard can answer with an unrelated internet host that also
+# serves SSH. So resolve first, require a directly-connected route (no "via",
+# i.e. one of our own Docker networks), and only then check for the banner.
+claude_addr() {
+  addr=$(getent ahostsv4 claude 2>/dev/null | awk '$2 == "STREAM" { print $1; exit }')
+  [ -n "$addr" ] || return 1
+  ip route get "$addr" 2>/dev/null | head -1 | grep -q ' via ' && return 1
+  echo "$addr"
+}
+
 echo "Waiting for claude container SSH..."
-while ! nc -z claude 22 2>/dev/null; do
+while :; do
+  CLAUDE_ADDR=$(claude_addr) || { sleep 0.5; continue; }
+  [ "$(nc -n -w 2 "$CLAUDE_ADDR" 22 </dev/null 2>/dev/null | head -c 4)" = "SSH-" ] && break
   sleep 0.5
 done
-echo "Claude container SSH is ready"
+echo "Claude container SSH is ready at $CLAUDE_ADDR"
 
 # Forward SSH with retry so connections during brief sshd restarts don't fail
 socat TCP-LISTEN:22,fork TCP:claude:22 &
