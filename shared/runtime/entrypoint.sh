@@ -4,27 +4,43 @@
 # gateway's network rules. Copying pre-installed plugins from the host avoids
 # the need to whitelist github.com. The metadata JSON files also need Windows-
 # to-Linux path translation since the host is Windows.
+#
+# Backgrounded on purpose: the copy walks ~500 files across a bind mount from the
+# Windows host and takes 10-20s, and sshd must not wait on it — the sandbox would
+# otherwise refuse connections for that whole window while the picker already
+# lists it as running. tmux-picker.sh gates session creation on PLUGIN_SYNC_FLAG
+# so Claude Code never starts against a half-copied plugin directory.
+PLUGIN_SYNC_FLAG=/tmp/.plugins-synced
+rm -f "$PLUGIN_SYNC_FLAG"
+
 if [ -d /host-plugins ]; then
-    mkdir -p ~/.claude/plugins
-    
-    # Always refresh marketplace data and plugin cache from host
-    cp -a /host-plugins/marketplaces/. ~/.claude/plugins/marketplaces/ 2>/dev/null
-    cp -a /host-plugins/cache/. ~/.claude/plugins/cache/ 2>/dev/null
+    (
+        mkdir -p ~/.claude/plugins/marketplaces ~/.claude/plugins/cache
 
-    # Copy metadata files only if they don't already exist
-    for f in installed_plugins.json known_marketplaces.json blocklist.json install-counts-cache.json; do
-        if [ -f "/host-plugins/$f" ] && [ ! -f ~/.claude/plugins/"$f" ]; then
-            cp /host-plugins/"$f" ~/.claude/plugins/"$f"
-        fi
-    done
+        # Always refresh marketplace data and plugin cache from host.
+        # -u skips files already up to date, which the bind mount makes worth it.
+        cp -au /host-plugins/marketplaces/. ~/.claude/plugins/marketplaces/ 2>/dev/null
+        cp -au /host-plugins/cache/. ~/.claude/plugins/cache/ 2>/dev/null
 
-    # Fix Windows paths in plugin metadata to Linux paths
-    for f in ~/.claude/plugins/installed_plugins.json ~/.claude/plugins/known_marketplaces.json; do
-        if [ -f "$f" ]; then
-            sed -i 's|C:\\\\Users\\\\[^\\]*\\\\.claude\\\\plugins\\\\|/home/claude/.claude/plugins/|g' "$f"
-            sed -i 's|\\\\|/|g' "$f"
-        fi
-    done
+        # Copy metadata files only if they don't already exist
+        for f in installed_plugins.json known_marketplaces.json blocklist.json install-counts-cache.json; do
+            if [ -f "/host-plugins/$f" ] && [ ! -f ~/.claude/plugins/"$f" ]; then
+                cp /host-plugins/"$f" ~/.claude/plugins/"$f"
+            fi
+        done
+
+        # Fix Windows paths in plugin metadata to Linux paths
+        for f in ~/.claude/plugins/installed_plugins.json ~/.claude/plugins/known_marketplaces.json; do
+            if [ -f "$f" ]; then
+                sed -i 's|C:\\\\Users\\\\[^\\]*\\\\.claude\\\\plugins\\\\|/home/claude/.claude/plugins/|g' "$f"
+                sed -i 's|\\\\|/|g' "$f"
+            fi
+        done
+
+        touch "$PLUGIN_SYNC_FLAG"
+    ) &
+else
+    touch "$PLUGIN_SYNC_FLAG"
 fi
 
 # Install the hook that sources the sandbox shell init. This must happen at
