@@ -5,8 +5,10 @@ export LANG=C.utf8
 [ -f ~/.sandbox_env ] && . ~/.sandbox_env
 
 # Target host for sandbox SSH. Inside the picker container this is set to
-# host.docker.internal via ~/.sandbox_env; on a bare host it stays localhost.
-SSH_HOST="${PICKER_SSH_HOST:-localhost}"
+# host.docker.internal via ~/.sandbox_env. The bare-host default is an IPv4
+# literal, not "localhost", which resolves to ::1 first — Docker Desktop's [::]
+# port bindings black-hole the SYN, stalling every connect until TCP gives up.
+SSH_HOST="${PICKER_SSH_HOST:-127.0.0.1}"
 
 # Color palette
 C_RESET='\033[0m'

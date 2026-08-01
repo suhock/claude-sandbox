@@ -219,7 +219,7 @@ do_connect() {
         echo "No sandbox found for this environment. Start one first." >&2
         exit 1
     fi
-    ssh -o StrictHostKeyChecking=no -p "$port" claude@localhost
+    ssh -o StrictHostKeyChecking=no -p "$port" claude@127.0.0.1
 }
 
 do_update_claude() {
@@ -272,6 +272,8 @@ ensure_picker() {
     running="$(docker compose "${picker_compose_args[@]}" -p claude-picker ps --status running --format '{{.Name}}' 2>/dev/null || true)"
     if ! echo "$running" | grep -q "picker"; then
         docker compose "${picker_compose_args[@]}" -p claude-picker up -d --build
+        # Both forms: we connect via 127.0.0.1, but older entries used localhost
+        ssh-keygen -R "[127.0.0.1]:$port" 2>/dev/null || true
         ssh-keygen -R "[localhost]:$port" 2>/dev/null || true
     fi
 }
@@ -347,7 +349,8 @@ init_state_dir() {
     docker run --rm -v "$CLAUDE_STATE_DIR/.claude:/state" alpine chown -R 1000:1000 /state
     docker run --rm -v "$claude_json:/state/.claude.json" alpine chown 1000:1000 /state/.claude.json
 
-    # Remove stale SSH host key for this port
+    # Remove stale SSH host key for this port (both forms — older entries used localhost)
+    ssh-keygen -R "[127.0.0.1]:$CLAUDE_SSH_PORT" 2>/dev/null || true
     ssh-keygen -R "[localhost]:$CLAUDE_SSH_PORT" 2>/dev/null || true
 }
 
@@ -377,7 +380,7 @@ wait_for_sshd() {
 
     while [ $retries -lt 15 ]; do
         local result
-        result="$(ssh -o BatchMode=yes -o StrictHostKeyChecking=no -o ConnectTimeout=1 -p "$port" claude@localhost echo ok 2>&1 || true)"
+        result="$(ssh -o BatchMode=yes -o StrictHostKeyChecking=no -o ConnectTimeout=1 -p "$port" claude@127.0.0.1 echo ok 2>&1 || true)"
         if [ "$result" = "ok" ]; then
             break
         fi
@@ -395,10 +398,10 @@ show_connection_info() {
     echo "[$instance_name] workspace: $WORKDIR ($ENVIRONMENT)"
     echo ""
     echo "  Connect directly to the sandbox:"
-    echo "      ssh -p $port claude@localhost"
+    echo "      ssh -p $port claude@127.0.0.1"
     echo ""
     echo "  Connect through the sandbox picker:"
-    echo "      ssh -p $picker_port claude@localhost"
+    echo "      ssh -p $picker_port claude@127.0.0.1"
     echo ""
 
     show_ssh_warnings

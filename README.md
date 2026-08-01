@@ -169,11 +169,13 @@ Once the sandbox is running, the script outputs two connection options:
 
 ```
   Connect directly to the sandbox:
-      ssh -p <port> claude@localhost
+      ssh -p <port> claude@127.0.0.1
 
   Connect through the sandbox picker:
-      ssh -p 22000 claude@localhost
+      ssh -p 22000 claude@127.0.0.1
 ```
+
+Use the IPv4 literal rather than `localhost`. `localhost` resolves to `::1` first, and Docker Desktop's `[::]` port bindings accept the SYN but never answer, so every connection stalls for the full TCP timeout (~21s on Windows) before falling back to IPv4.
 
 The **sandbox picker** presents an interactive menu listing all running and stopped sandboxes. Selecting a stopped sandbox will start it automatically.
 
@@ -214,7 +216,7 @@ On the connecting device, add to `~/.ssh/config`:
 
 ```
 Host sandbox
-    HostName localhost
+    HostName 127.0.0.1
     Port 22000
     User claude
     ProxyJump <user>@<dev-machine-ip>
@@ -463,7 +465,11 @@ The sandbox waits for sshd to be ready before returning, but if it times out:
 
 1. Verify the container is running: `docker ps`
 2. Check that the correct port is being used (shown in the launch output)
-3. Remove stale host keys: `ssh-keygen -R "[localhost]:<port>"`
+3. Remove stale host keys: `ssh-keygen -R "[127.0.0.1]:<port>"`
+
+### SSH hangs for ~20 seconds before connecting
+
+You are connecting by name. `localhost` resolves to `::1` before `127.0.0.1`, and Docker Desktop publishes on `[::]` without forwarding it, so the SYN is black-holed until TCP gives up. Connect to `127.0.0.1` explicitly, or pass `-4` to force IPv4.
 
 ### SSH "permission denied"
 

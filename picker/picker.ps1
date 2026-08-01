@@ -12,9 +12,11 @@ $PSNativeCommandArgumentPassing = 'Legacy'
 # Force UTF-8 output so box-drawing glyphs render (default OEM code page emits ?)
 [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
 
-# Target host for sandbox SSH. Mirrors picker.sh — defaults to localhost on a
-# bare host; override via PICKER_SSH_HOST to point elsewhere.
-$SSH_HOST = if ($env:PICKER_SSH_HOST) { $env:PICKER_SSH_HOST } else { "localhost" }
+# Target host for sandbox SSH. Mirrors picker.sh — override via PICKER_SSH_HOST.
+# Must be an IPv4 literal, not "localhost": that resolves to ::1 first on Windows,
+# and Docker Desktop's [::] port bindings black-hole the SYN, so every connect
+# stalls for the full 21s TCP timeout before falling back to 127.0.0.1.
+$SSH_HOST = if ($env:PICKER_SSH_HOST) { $env:PICKER_SSH_HOST } else { "127.0.0.1" }
 
 # ESC literal — Windows PowerShell 5.1 doesn't understand `e, so build it explicitly.
 $ESC = [char]0x1B
@@ -332,14 +334,14 @@ try {
 
         if ($sb.Running) {
             [Console]::Write("  ${C_TERTIARY}Connecting...${C_RESET}`n")
-            ssh -o StrictHostKeyChecking=no -p $sb.Port claude@$SSH_HOST
+            ssh -o StrictHostKeyChecking=no -o ConnectTimeout=3 -p $sb.Port claude@$SSH_HOST
             $rc = $LASTEXITCODE
         } else {
             [Console]::Write("  ${C_TERTIARY}Starting...${C_RESET}`n")
             $port = Start-Sandbox $sb.Project
 
             if ($port -gt 0) {
-                ssh -o StrictHostKeyChecking=no -p $port claude@$SSH_HOST
+                ssh -o StrictHostKeyChecking=no -o ConnectTimeout=3 -p $port claude@$SSH_HOST
                 $rc = $LASTEXITCODE
             } else {
                 $rc = 1

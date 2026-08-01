@@ -311,7 +311,7 @@ function Invoke-Connect {
         Write-Error "No sandbox found for this environment. Start one first."
         exit 1
     }
-    ssh -o StrictHostKeyChecking=no -p $Port claude@localhost
+    ssh -o StrictHostKeyChecking=no -p $Port claude@127.0.0.1
 }
 
 function Invoke-UpdateClaude {
@@ -363,6 +363,8 @@ function Ensure-Picker {
     $running = docker compose @PickerComposeArgs -p claude-picker ps --status running --format "{{.Name}}" 2>$null
     if (-not ($running -match "picker")) {
         docker compose @PickerComposeArgs -p claude-picker up -d --build
+        # Both forms: we connect via 127.0.0.1, but older entries used localhost
+        ssh-keygen -R "[127.0.0.1]:$Port" 2>$null
         ssh-keygen -R "[localhost]:$Port" 2>$null
     }
 }
@@ -490,7 +492,7 @@ function Wait-ForSshd([int]$Port) {
     $retries = 0
 
     while ($retries -lt 15) {
-        $result = ssh -o BatchMode=yes -o StrictHostKeyChecking=no -o ConnectTimeout=1 -p $Port claude@localhost echo ok 2>&1
+        $result = ssh -o BatchMode=yes -o StrictHostKeyChecking=no -o ConnectTimeout=1 -p $Port claude@127.0.0.1 echo ok 2>&1
 
         if ("$result" -eq "ok") {
             break
@@ -516,7 +518,8 @@ function Initialize-StateDirectory {
     docker run --rm -v "${ClaudeDir}:/state" alpine chown -R 1000:1000 /state
     docker run --rm -v "${ClaudeJson}:/state/.claude.json" alpine chown 1000:1000 /state/.claude.json
 
-    # Remove stale SSH host key for this port
+    # Remove stale SSH host key for this port (both forms — older entries used localhost)
+    ssh-keygen -R "[127.0.0.1]:$($env:CLAUDE_SSH_PORT)" 2>$null
     ssh-keygen -R "[localhost]:$($env:CLAUDE_SSH_PORT)" 2>$null
 }
 
@@ -530,10 +533,10 @@ function Show-ConnectionInfo([string]$InstanceName, [int]$Port) {
     Write-Host "[$InstanceName] workspace: $WorkDir ($Environment)"
     Write-Host ""
     Write-Host "  Connect directly to the sandbox:"
-    Write-Host "      ssh -p $Port claude@localhost"
+    Write-Host "      ssh -p $Port claude@127.0.0.1"
     Write-Host ""
     Write-Host "  Connect through the sandbox picker:"
-    Write-Host "      ssh -p $PickerPort claude@localhost"
+    Write-Host "      ssh -p $PickerPort claude@127.0.0.1"
     Write-Host ""
 
     Show-SshWarnings $HasAuthorizedKeys
