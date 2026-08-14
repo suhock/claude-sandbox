@@ -3,6 +3,7 @@ services:
     volumes:
       - ${SANDBOX_ROOT:-.}/gateway/start.sh:/start.sh:ro
       - ${SANDBOX_ROOT:-.}/gateway/allowed-domains.conf:/etc/gateway/allowed-domains.d/00-base.conf:ro
+      - ${SANDBOX_ROOT:-.}/gateway/allow-domain.sh:/usr/local/bin/allow-domain:ro
   claude:
     volumes:
       - ${SANDBOX_ROOT:-.}/shared/runtime/init.sh:/init.sh:ro

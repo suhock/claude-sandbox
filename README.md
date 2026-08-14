@@ -82,6 +82,8 @@ claude-sandbox -Restart [-Environment <name>] [-SshPort <port>]
 claude-sandbox -Rebuild [-NoCache] [-Environment <name>] [-WorkDir <path>] [-SshPort <port>]
 claude-sandbox -Connect [-Environment <name>]
 claude-sandbox -UpdateClaude [-Environment <name>]
+claude-sandbox -AllowDomain <domain>[,<domain>...] [-Environment <name>]
+claude-sandbox -ListDomains [-Environment <name>]
 claude-sandbox -Picker
 claude-sandbox -CopySshKeys
 claude-sandbox -AddFirewallRule [-Environment <name>]
@@ -97,6 +99,8 @@ claude-sandbox -AddFirewallRule [-Environment <name>]
 | `-NoCache`         | With `-Rebuild`, build without the Docker layer cache |
 | `-Connect`         | SSH into the container                                |
 | `-UpdateClaude`    | Update Claude Code in place in the persistent home volume (no image rebuild) |
+| `-AllowDomain`     | Allow domains through the gateway of a running sandbox (see [below](#network-security)) |
+| `-ListDomains`     | Print the domains the running sandbox's gateway currently allows |
 | `-Picker`          | Open the sandbox picker (interactive menu)            |
 | `-CopySshKeys`     | Import SSH keys from `~/.ssh` (see [below](#ssh-authentication)) |
 | `-AddFirewallRule` | Open SSH ports (sandbox + picker) in Windows Firewall (requests elevation) |
@@ -384,7 +388,27 @@ claude-sandbox -Environment base
 
 The gateway container routes all traffic from the sandbox through iptables. Only connections to allowed domains are forwarded; everything else is dropped.
 
-Base allowed domains are defined in `gateway/allowed-domains.conf`. To allow additional domains for a specific environment, just create an `allowed-domains.conf` in the environment's folder — the gateway bakes in `environments/` at build time and `gateway/start.sh` loads the file matching the active `SANDBOX_ENV` automatically, so no `compose.yml` mount is needed:
+A domain can be allowed in three places, in increasing scope: one running sandbox, one environment, or every sandbox.
+
+### One sandbox, at runtime
+
+`-AllowDomain` widens the allowlist of a running sandbox immediately — no rebuild, no restart:
+
+```powershell
+claude-sandbox -AllowDomain jira.example.com
+claude-sandbox -AllowDomain docs.example.com,cdn.example.com
+claude-sandbox -ListDomains
+```
+
+The domains are appended to `~/.claude-sandbox/<instance-name>/allowed-domains.conf`, which is bind-mounted into the gateway. The gateway then regenerates its dnsmasq ipset directives, reloads dnsmasq, and resolves each new domain so it is reachable right away; established connections are not interrupted. Because the file lives in the instance's state directory, additions persist across `-Restart` and `-Rebuild`, and apply to that sandbox only.
+
+The sandbox itself cannot do this — it has no Docker socket and no way to reach the gateway's control surface, so widening the allowlist always requires host access.
+
+To drop a runtime addition, delete its line from that file and `-Restart`; the gateway rebuilds its ipset from scratch on start. You can also edit the file by hand while the sandbox is stopped.
+
+### One environment
+
+Create an `allowed-domains.conf` in the environment's folder — the gateway bakes in `environments/` at build time and `gateway/start.sh` loads the file matching the active `SANDBOX_ENV` automatically, so no `compose.yml` mount is needed:
 
 ```
 # environments/dotnet/allowed-domains.conf
@@ -392,9 +416,17 @@ api.nuget.org
 globalcdn.nuget.org
 ```
 
+### Every sandbox
+
+Add them to `gateway/allowed-domains.conf`.
+
+Environment and global lists are baked into the gateway image, so changes to either need a `-Rebuild`.
+
+### Entry syntax
+
 Each entry matches the apex domain **and all its subdomains** (e.g. `symfony.com` also covers `cs.symfony.com`). Full-line `#` comments and blank lines are ignored, but **inline comments are not supported** — the loader word-splits unquoted, so `php.net # docs` would treat `#` and `docs` as domains. See `environments/php/allowed-domains.conf` for a worked example.
 
-To allow additional domains globally, add them to `gateway/allowed-domains.conf`. Either way, changes are baked into the gateway image, so `-Rebuild`.
+`-AllowDomain` normalizes what you give it, so pasted URLs and wildcards work (`https://*.example.com/docs` becomes `example.com`), and rejects anything that isn't a domain.
 
 > **Warning:** Each domain you add expands the attack surface of the sandbox. An AI agent with network access could exfiltrate code, secrets, or conversation context to any allowed host. Only allow domains you trust and that the environment genuinely needs. Avoid broad wildcards or general-purpose hosts (e.g. `pastebin.com`, `github.com`) unless you fully understand the risk.
 
@@ -410,6 +442,7 @@ claude-sandbox/
 │   ├── Dockerfile            # Alpine-based gateway image
 │   ├── dnsmasq.conf          # DNS configuration
 │   ├── allowed-domains.conf  # Base domain allowlist
+│   ├── allow-domain.sh       # Runtime allowlist management (installed as allow-domain)
 │   └── start.sh              # Gateway container entry point
 ├── shared/
 │   ├── Dockerfile            # Base image for all sandbox environments
@@ -491,7 +524,14 @@ If Claude Code can't reach Anthropic services, check the gateway logs:
 docker compose -p <instance-name> logs gateway
 ```
 
-To allow additional domains for a specific environment, add an `allowed-domains.conf` to the environment's folder and mount it in its `compose.yml`. To allow them globally, add them to `gateway/allowed-domains.conf`. Either way, rebuild with `-Rebuild`.
+If a legitimate destination is being blocked, allow it on the spot:
+
+```powershell
+claude-sandbox -AllowDomain example.com
+claude-sandbox -ListDomains
+```
+
+That takes effect on the running gateway and persists for that sandbox. For a permanent, wider allowance, add the domain to the environment's `allowed-domains.conf` (or `gateway/allowed-domains.conf` for every sandbox) and `-Rebuild`. See [Network security](#network-security) for the details and the attack-surface warning.
 
 ### Rebuilding from scratch
 

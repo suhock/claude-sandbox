@@ -11,6 +11,8 @@ param(
     [switch]$Picker,
     [switch]$AddFirewallRule,
     [switch]$UpdateClaude,
+    [string[]]$AllowDomain = @(),
+    [switch]$ListDomains,
     [switch]$SandboxDev,
     [switch]$NoCache
 )
@@ -33,14 +35,14 @@ $ValidEnvironments = Get-ChildItem -Directory (Join-Path $PSScriptRoot "environm
 # --- Functions ---
 
 function Main {
-    $ExclusiveFlags = @(@($Start, $Rebuild, $Restart, $Connect, $Picker, $CopySshKeys, $AddFirewallRule, $UpdateClaude) | Where-Object { $_ })
-    if ($SandboxDev -and ($Connect -or $CopySshKeys -or $AddFirewallRule -or $UpdateClaude)) {
+    $ExclusiveFlags = @(@($Start, $Rebuild, $Restart, $Connect, $Picker, $CopySshKeys, $AddFirewallRule, $UpdateClaude, ($AllowDomain.Count -gt 0), $ListDomains) | Where-Object { $_ })
+    if ($SandboxDev -and ($Connect -or $CopySshKeys -or $AddFirewallRule -or $UpdateClaude -or $ListDomains -or $AllowDomain.Count -gt 0)) {
         Write-Error "-SandboxDev can only be used with -Start, -Rebuild, -Restart, or -Picker"
         exit 1
     }
 
     if ($ExclusiveFlags.Count -gt 1) {
-        Write-Error "Only one of -Start, -Rebuild, -Restart, -Connect, -Picker, -CopySshKeys, -AddFirewallRule, -UpdateClaude can be specified"
+        Write-Error "Only one of -Start, -Rebuild, -Restart, -Connect, -Picker, -CopySshKeys, -AddFirewallRule, -UpdateClaude, -AllowDomain, -ListDomains can be specified"
         exit 1
     }
 
@@ -83,6 +85,14 @@ function Main {
         return
     }
 
+    if ($AllowDomain.Count -gt 0) {
+        exit (Invoke-GatewayDomains (@("allow-domain") + $AllowDomain))
+    }
+
+    if ($ListDomains) {
+        exit (Invoke-GatewayDomains @("allow-domain", "--list"))
+    }
+
     if ($Connect) {
         Invoke-Connect
     } elseif ($Restart) {
@@ -105,6 +115,8 @@ function Show-Usage {
     Write-Host "                 [-SshPort <port>]"
     Write-Host "  claude-sandbox -Connect [-Environment <name>]"
     Write-Host "  claude-sandbox -UpdateClaude [-Environment <name>]"
+    Write-Host "  claude-sandbox -AllowDomain <domain>[,<domain>...] [-Environment <name>]"
+    Write-Host "  claude-sandbox -ListDomains [-Environment <name>]"
     Write-Host "  claude-sandbox -Picker"
     Write-Host "  claude-sandbox -CopySshKeys"
     Write-Host "  claude-sandbox -AddFirewallRule [-Environment <name>]"
@@ -118,6 +130,8 @@ function Show-Usage {
     Write-Host "  -NoCache          With -Rebuild, build without using the Docker layer cache"
     Write-Host "  -Connect          SSH into the container"
     Write-Host "  -UpdateClaude     Update Claude Code in the persistent home volume (no rebuild)"
+    Write-Host "  -AllowDomain      Allow domains through the gateway now (no rebuild, persists)"
+    Write-Host "  -ListDomains      List the domains the gateway currently allows"
     Write-Host "  -Picker           Open the native sandbox picker (interactive menu)"
     Write-Host "  -CopySshKeys      Populate ~/.claude-sandbox/authorized_keys from ~/.ssh"
     Write-Host "  -AddFirewallRule  Open the SSH port in Windows Firewall (requests UAC)"
@@ -332,6 +346,20 @@ function Invoke-UpdateClaude {
     docker compose @($ctx.ComposeArgs) exec -T -u claude claude env -u DISABLE_AUTOUPDATER bash -lc 'claude update; echo; claude --version'
 }
 
+function Invoke-GatewayDomains([string[]]$GatewayArgs) {
+    $ctx = Get-ComposeContext
+
+    if (-not (Test-SandboxRunning $ctx.ComposeArgs)) {
+        $conf = Join-Path $env:CLAUDE_STATE_DIR "allowed-domains.conf"
+        Write-Error "Sandbox not running. Start it first, or edit $conf and start."
+        return 1
+    }
+
+    # Out-Host keeps the gateway's output off this function's output stream
+    docker compose @($ctx.ComposeArgs) exec -T gateway @GatewayArgs | Out-Host
+    return $LASTEXITCODE
+}
+
 function Invoke-Picker {
     & (Join-Path (Join-Path $PSScriptRoot "picker") "picker.ps1")
 }
@@ -431,6 +459,15 @@ function Initialize-ComposeEnvironment([string]$InstanceName) {
     $ClaudeDir = Join-Path $env:CLAUDE_STATE_DIR ".claude"
     if (-not (Test-Path $ClaudeDir)) {
         New-Item -ItemType Directory -Force -Path $ClaudeDir | Out-Null
+    }
+
+    # Per-instance gateway allowlist; must exist so Docker mounts a file, not a directory
+    $DomainsFile = Join-Path $env:CLAUDE_STATE_DIR "allowed-domains.conf"
+    if (Test-Path $DomainsFile -PathType Container) {
+        Remove-Item $DomainsFile -Recurse -Force
+    }
+    if (-not (Test-Path $DomainsFile)) {
+        New-Item -ItemType File -Force -Path $DomainsFile | Out-Null
     }
 
     # Resolve or allocate SSH port

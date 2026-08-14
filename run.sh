@@ -23,6 +23,7 @@ ENVIRONMENT=""
 ACTION=""
 SANDBOX_DEV=false
 NO_CACHE=false
+ALLOW_DOMAINS=()
 
 # --- Argument parsing ---
 
@@ -33,6 +34,13 @@ while [ $# -gt 0 ]; do
         --restart)     ACTION="restart"; shift ;;
         --connect)     ACTION="connect"; shift ;;
         --update-claude) ACTION="update-claude"; shift ;;
+        --allow-domain)
+            IFS=',' read -ra _domains <<< "$2"
+            ALLOW_DOMAINS+=("${_domains[@]}")
+            ACTION="allow-domain"
+            shift 2
+            ;;
+        --list-domains) ACTION="list-domains"; shift ;;
         --picker)      ACTION="picker"; shift ;;
         --copy-ssh-keys) ACTION="copy-ssh-keys"; shift ;;
         --sandbox-dev) SANDBOX_DEV=true; shift ;;
@@ -131,6 +139,8 @@ show_usage() {
     echo "                 [--ssh-port <port>]"
     echo "  claude-sandbox --connect --environment <name>"
     echo "  claude-sandbox --update-claude --environment <name>"
+    echo "  claude-sandbox --allow-domain <domain>[,<domain>...] --environment <name>"
+    echo "  claude-sandbox --list-domains --environment <name>"
     echo "  claude-sandbox --picker"
     echo "  claude-sandbox --copy-ssh-keys"
     echo ""
@@ -143,6 +153,8 @@ show_usage() {
     echo "  --no-cache         With --rebuild, build without using the Docker layer cache"
     echo "  --connect          SSH into the container"
     echo "  --update-claude    Update Claude Code in the persistent home volume (no rebuild)"
+    echo "  --allow-domain     Allow domains through the gateway now (no rebuild, persists)"
+    echo "  --list-domains     List the domains the gateway currently allows"
     echo "  --picker           Open the native sandbox picker (interactive menu)"
     echo "  --copy-ssh-keys    Populate ~/.claude-sandbox/authorized_keys from ~/.ssh"
     echo ""
@@ -242,6 +254,19 @@ do_update_claude() {
     docker compose "${compose_args[@]}" exec -T -u claude claude env -u DISABLE_AUTOUPDATER bash -lc 'claude update; echo; claude --version'
 }
 
+do_gateway_domains() {
+    init_compose_env "$instance_name"
+    local compose_args
+    read -ra compose_args <<< "$(get_compose_args)"
+
+    if ! test_sandbox_running "${compose_args[@]}"; then
+        echo "Sandbox not running. Start it first, or edit $CLAUDE_STATE_DIR/allowed-domains.conf and start." >&2
+        return 1
+    fi
+
+    docker compose "${compose_args[@]}" exec -T gateway allow-domain "$@"
+}
+
 do_picker() {
     exec bash "$SCRIPT_DIR/picker/picker.sh"
 }
@@ -291,6 +316,15 @@ init_compose_env() {
     # Per-instance state directory
     export CLAUDE_STATE_DIR="$SANDBOX_DIR/$instance_name"
     mkdir -p "$CLAUDE_STATE_DIR/.claude"
+
+    # Per-instance gateway allowlist; must exist so Docker mounts a file, not a directory
+    local domains_file="$CLAUDE_STATE_DIR/allowed-domains.conf"
+    if [ -d "$domains_file" ]; then
+        rm -rf "$domains_file"
+    fi
+    if [ ! -f "$domains_file" ]; then
+        touch "$domains_file"
+    fi
 
     # Resolve or allocate SSH port
     local port
@@ -432,7 +466,7 @@ show_ssh_warnings() {
 # --- Validation ---
 
 # Check exclusive flags
-if [ "$SANDBOX_DEV" = true ] && [[ "$ACTION" =~ ^(connect|copy-ssh-keys|update-claude)$ ]]; then
+if [ "$SANDBOX_DEV" = true ] && [[ "$ACTION" =~ ^(connect|copy-ssh-keys|update-claude|allow-domain|list-domains)$ ]]; then
     echo "--sandbox-dev can only be used with --start, --rebuild, --restart, or --picker" >&2
     exit 1
 fi
@@ -489,6 +523,12 @@ case "$ACTION" in
         ;;
     update-claude)
         do_update_claude
+        ;;
+    allow-domain)
+        do_gateway_domains "${ALLOW_DOMAINS[@]}"
+        ;;
+    list-domains)
+        do_gateway_domains --list
         ;;
     restart)
         init_compose_env "$instance_name"

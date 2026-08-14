@@ -1,23 +1,42 @@
 #!/bin/sh
 set -e
 
+RELOAD_FLAG=/run/dnsmasq-reload
+DNSMASQ_PIDFILE=/run/dnsmasq.pid
+
 # --- Allowed domains ---
 # Copy environment-specific domains if present
 ENV_DOMAINS="/etc/gateway/environments/${SANDBOX_ENV}/allowed-domains.conf"
 if [ -f "$ENV_DOMAINS" ]; then
-  cp "$ENV_DOMAINS" /etc/gateway/allowed-domains.d/env.conf
+  cp "$ENV_DOMAINS" /etc/gateway/allowed-domains.d/10-env.conf
 fi
 
-# Load all domain files (strip comments and blank lines)
-ALLOWED_DOMAINS=$(cat /etc/gateway/allowed-domains.d/*.conf 2>/dev/null | grep -v '^#' | grep -v '^$')
-
-# --- dnsmasq: generate ipset directives for each allowed domain ---
-for domain in $ALLOWED_DOMAINS; do
-  echo "ipset=/$domain/allowed_hosts" >> /etc/dnsmasq.conf
-done
+# Turn every allowlist file into dnsmasq ipset directives. Clear the pidfile
+# first: a container restart keeps /run, and a stale pid could be reused.
+rm -f "$RELOAD_FLAG" "$DNSMASQ_PIDFILE"
+allow-domain --apply
 
 # --- DNS ---
-dnsmasq -k -C /etc/dnsmasq.conf &
+# Respawn dnsmasq when allow-domain restarts it to pick up a new allowlist; any
+# other exit falls through to the supervision loop below.
+run_dnsmasq() {
+  while :; do
+    dnsmasq -k -C /etc/dnsmasq.conf &
+    child=$!
+    echo "$child" > "$DNSMASQ_PIDFILE"
+    status=0
+    wait "$child" || status=$?
+    if [ -f "$RELOAD_FLAG" ]; then
+      rm -f "$RELOAD_FLAG"
+      echo "Restarting dnsmasq with updated allowlist"
+      continue
+    fi
+    echo "dnsmasq exited (status $status)" >&2
+    return "$status"
+  done
+}
+
+run_dnsmasq &
 DNSMASQ_PID=$!
 
 # --- iptables ---
@@ -76,6 +95,6 @@ while kill -0 $DNSMASQ_PID 2>/dev/null && kill -0 $SOCAT_PID 2>/dev/null; do
   sleep 2
 done
 echo "Critical process exited, shutting down" >&2
-kill $DNSMASQ_PID $SOCAT_PID 2>/dev/null
+kill $DNSMASQ_PID $SOCAT_PID "$(cat "$DNSMASQ_PIDFILE" 2>/dev/null)" 2>/dev/null || true
 wait
 exit 1

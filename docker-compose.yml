@@ -23,6 +23,10 @@ services:
       - NET_ADMIN
     sysctls:
       - net.ipv4.ip_forward=1
+    volumes:
+      # Per-instance allowlist additions. Writable, not :ro — `allow-domain`
+      # appends to it from inside the container so additions survive restarts.
+      - ${CLAUDE_STATE_DIR:-/dev/null}/allowed-domains.conf:/etc/gateway/allowed-domains.d/90-instance.conf
     healthcheck:
       test: ["CMD", "nc", "-z", "127.0.0.1", "53"]
       interval: 2s
