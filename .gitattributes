@@ -1,1 +1,6 @@
+# Files read inside the Linux containers must keep LF; core.autocrlf=true would
+# otherwise break the login shell, tmux, and the gateway configs at runtime.
 *.sh text eol=lf
+*.conf text eol=lf
+bashrc.append text eol=lf
+Dockerfile text eol=lf
