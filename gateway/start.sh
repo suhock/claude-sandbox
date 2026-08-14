@@ -21,8 +21,13 @@ dnsmasq -k -C /etc/dnsmasq.conf &
 DNSMASQ_PID=$!
 
 # --- iptables ---
-# Create ipset for allowed destination IPs (populated dynamically by dnsmasq)
-ipset create allowed_hosts hash:ip
+# Start from a clean slate so a container restart (which keeps the network
+# namespace) doesn't stack duplicates behind the REJECT rules
+iptables -F FORWARD
+iptables -t nat -F POSTROUTING
+
+# ipset for allowed destination IPs (populated dynamically by dnsmasq)
+ipset create allowed_hosts hash:ip 2>/dev/null || ipset flush allowed_hosts
 
 # Find the outbound (default network) interface
 OUTBOUND_IF=$(ip route | awk '/default/{print $5}')
