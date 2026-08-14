@@ -46,7 +46,7 @@ apt-get update && apt-get install -y --no-install-recommends $packages \
 
 # The highest version wins the `php` alternative by default. Pin it explicitly
 # so the default doesn't drift when the version list changes.
-update-alternatives --set php /usr/bin/php8.4
+update-alternatives --set php /usr/bin/php8.5
 
 # --- Xdebug: installed but dormant by default ---
 # The Surý package enables xdebug.mode=develop, which slows every PHP run and
@@ -95,7 +95,7 @@ curl -sS https://getcomposer.org/installer | php -- --install-dir=/usr/local/bin
 # version that PHPStan *analyses for* is a separate concern, set per project in
 # phpstan.neon (parameters.phpVersion) — not tied to the interpreter here.
 # Keep this in sync with the `update-alternatives --set php` default above.
-TOOLING_PHP=/usr/bin/php8.4
+TOOLING_PHP=/usr/bin/php8.5
 
 curl -fsSL https://github.com/phpactor/phpactor/releases/latest/download/phpactor.phar \
     -o /usr/local/lib/phpactor.phar

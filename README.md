@@ -317,12 +317,12 @@ claude-sandbox -Environment php
 - **Image:** `debian:bookworm-slim` with PHP from the [Ondřej Surý repo](https://packages.sury.org)
 - **Versions:** `7.4`, `8.0`, `8.1`, `8.2`, `8.3`, `8.4`, `8.5` — all installed side by side (7.4/8.0 are EOL upstream; 8.5 is the current stable)
 - Extensions (every version): `xml` (dom/simplexml/xmlwriter — hard-required by PHPUnit and most frameworks), `mbstring`, `curl`, `intl`, `bcmath`, `gmp`, `zip`, `gd`, `imagick`, `tidy`, `soap`, `apcu`, `redis`, `readline`, `pcntl`, plus database drivers for MySQL (`mysqli`/`pdo_mysql`), PostgreSQL (`pgsql`/`pdo_pgsql`) and SQLite (`sqlite3`/`pdo_sqlite`). Common built-ins (`pdo`, `phar`, `tokenizer`, `fileinfo`, `ctype`, …) come with the base packages.
-- Default `php` is 8.4. Call any version directly (`php8.1 script.php`), or switch the default with the `use-php` helper:
+- Default `php` is 8.5. Call any version directly (`php8.1 script.php`), or switch the default with the `use-php` helper:
 
   ```bash
   use-php 7.4     # point `php` (and Composer) at 7.4 for this session
   php -v          # PHP 7.4.x ...
-  use-php         # reset to the system default (8.4)
+  use-php         # reset to the system default (8.5)
   ```
 
   `use-php` sets a per-user symlink in `~/.local/bin`, so no root is needed.
@@ -330,7 +330,7 @@ claude-sandbox -Environment php
 - **Debugging & coverage:** `xdebug` and `pcov` are installed for every version. Xdebug is kept **off by default** (`xdebug.mode=off`) so it doesn't slow normal runs or change `var_dump`/error output — enable it per command with the `XDEBUG_MODE` env var (`XDEBUG_MODE=debug php …` to step-debug, `XDEBUG_MODE=develop` for richer errors). PHPUnit/Pest **line coverage works out of the box** via `pcov` (`--coverage-text`, `--coverage-html`) with no env var; use `XDEBUG_MODE=coverage` only if you need Xdebug's branch/path coverage.
 - **Language server:** [Phpactor](https://phpactor.readthedocs.io) is installed as `phpactor` (go-to-definition, references, hover, completion, refactoring), with [PHPStan](https://phpstan.org) diagnostics wired in through it via a global `phpstan`. Drop a `phpstan.neon` into a project to get analysis; a project can override the analyzer (e.g. point at its own `vendor/bin/phpstan`) with a `.phpactor.json`.
   - **Claude Code uses it automatically.** The image ships a small Claude Code [*skills-directory plugin*](https://code.claude.com/docs/en/plugins-reference) that registers `phpactor` with Claude Code's built-in `LSP` tool, so the in-sandbox Claude gets code navigation and inline diagnostics with no setup. (Installing the binary alone is not enough — Claude Code's LSP tool is dormant until a plugin declares the server. The plugin is staged in the image and seeded into `~/.claude/skills/` by the entrypoint at startup, because `~/.claude` is a mounted volume.)
-  - Unlike your code, the tooling does **not** follow `use-php` — both `phpactor` and `phpstan` always run on PHP 8.4 (they need a modern PHP to run). The version PHPStan *analyzes for* is set per project in `phpstan.neon` (`parameters.phpVersion`).
+  - Unlike your code, the tooling does **not** follow `use-php` — both `phpactor` and `phpstan` always run on PHP 8.5 (they need a modern PHP to run). The version PHPStan *analyzes for* is set per project in `phpstan.neon` (`parameters.phpVersion`).
 - Host Composer cache (`~/.composer/cache`) is mounted for persistence
 - **Allowed domains:** documentation sites for PHP and the major tools/frameworks (static analysis, testing, frameworks) plus read-only package metadata are whitelisted for this environment. See `environments/php/allowed-domains.conf` for the current list.
   - `composer install` resolves dependencies and installs anything already in the mounted cache, but **downloading uncached, GitHub-hosted packages will fail** — dist downloads come from GitHub (`codeload.github.com`/`api.github.com`), which is a full read/write host and is intentionally not allowlisted. Add those two domains to `environments/php/allowed-domains.conf` (and `-Rebuild`) if you need working installs of uncached packages, weighing the larger attack surface.
