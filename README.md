@@ -163,6 +163,8 @@ claude-sandbox -Environment base -CopySshKeys
 
 This can be run at any time, including against already-running sandboxes, to refresh the keys.
 
+The picker also keeps its own key in this file (tagged `claude-sandbox-picker`) so it can SSH into sandboxes on your behalf. It replaces that entry on every start, so stale picker keys don't accumulate.
+
 **Host keys:** each sandbox and the picker keep their sshd host keys in a persistent volume (`ssh-host-keys`), generated on first start. They survive `-Restart` and `-Rebuild`, so your clients' `known_hosts` entries stay valid — important for remote devices, which the CLI can't fix up the way it does the local machine. A fresh host key is only issued if you delete the volume (`docker compose ... down -v`).
 
 ### Connecting via SSH

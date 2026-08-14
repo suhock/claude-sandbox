@@ -7,11 +7,18 @@ mkdir -p /etc/ssh/keys
 [ -f /etc/ssh/keys/ssh_host_rsa_key ] || ssh-keygen -q -t rsa -b 3072 -N "" -f /etc/ssh/keys/ssh_host_rsa_key
 chmod 600 /etc/ssh/keys/ssh_host_ed25519_key /etc/ssh/keys/ssh_host_rsa_key
 
-# Add picker's public key to shared authorized_keys so it can SSH into sandboxes
-# Remove any previous picker keys first, then append the current one
-PICKER_KEY=$(cat /home/claude/.ssh/id_ed25519.pub)
-sed -i '/claude-sandbox-picker/d' /host-ssh-keys/authorized_keys 2>/dev/null
-echo "$PICKER_KEY" >> /host-ssh-keys/authorized_keys
+# Add picker's public key to shared authorized_keys so it can SSH into sandboxes,
+# dropping keys left by earlier picker images. authorized_keys is a bind-mounted
+# file, so it must be rewritten through the same inode: `sed -i` (and anything
+# else that renames a temp file over it) fails silently and the appends pile up.
+if [ -f /host-ssh-keys/authorized_keys ]; then
+    PICKER_KEY=$(cat /home/claude/.ssh/id_ed25519.pub)
+    OTHER_KEYS=$(grep -v 'claude-sandbox-picker' /host-ssh-keys/authorized_keys | tr -d '\r')
+    {
+        [ -n "$OTHER_KEYS" ] && printf '%s\n' "$OTHER_KEYS"
+        echo "$PICKER_KEY"
+    } > /host-ssh-keys/authorized_keys
+fi
 
 # Persist environment for SSH login sessions (sshd strips the parent env)
 {
