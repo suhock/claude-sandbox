@@ -24,6 +24,10 @@ sed -i 's/#PermitEmptyPasswords no/PermitEmptyPasswords no/' /etc/ssh/sshd_confi
 echo "AuthorizedKeysFile none" >> /etc/ssh/sshd_config
 echo "AuthorizedKeysCommand /etc/ssh/authorized_keys_command.sh %u" >> /etc/ssh/sshd_config
 echo "AuthorizedKeysCommandUser root" >> /etc/ssh/sshd_config
+# Host keys live in a persistent volume, not the image — init.sh generates them
+# on first start. Naming any HostKey drops sshd's built-in defaults.
+echo "HostKey /etc/ssh/keys/ssh_host_ed25519_key" >> /etc/ssh/sshd_config
+echo "HostKey /etc/ssh/keys/ssh_host_rsa_key" >> /etc/ssh/sshd_config
 echo "claude ALL=(root) NOPASSWD: /usr/sbin/sshd" >> /etc/sudoers.d/claude-sshd
 chmod 440 /etc/sudoers.d/claude-sshd
 

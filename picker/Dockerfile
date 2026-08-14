@@ -2,15 +2,18 @@ FROM alpine:3.21
 
 RUN apk add --no-cache openssh-server openssh-client bash docker-cli ncurses sudo
 
-# sshd setup (key-only auth, same pattern as sandbox)
+# sshd setup (key-only auth, same pattern as sandbox). Host keys are NOT baked
+# here: the entrypoint generates them into the persistent /etc/ssh/keys volume so
+# rebuilds don't rotate them. Naming any HostKey drops sshd's defaults.
 RUN mkdir -p /run/sshd \
-    && ssh-keygen -A \
     && sed -i 's/#PasswordAuthentication yes/PasswordAuthentication no/' /etc/ssh/sshd_config \
     && sed -i 's/#PermitEmptyPasswords no/PermitEmptyPasswords no/' /etc/ssh/sshd_config \
     && echo "AuthorizedKeysFile none" >> /etc/ssh/sshd_config \
     && echo "AuthorizedKeysCommand /etc/ssh/authorized_keys_command.sh %u" >> /etc/ssh/sshd_config \
     && echo "AuthorizedKeysCommandUser root" >> /etc/ssh/sshd_config \
-    && echo "AllowAgentForwarding yes" >> /etc/ssh/sshd_config
+    && echo "AllowAgentForwarding yes" >> /etc/ssh/sshd_config \
+    && echo "HostKey /etc/ssh/keys/ssh_host_ed25519_key" >> /etc/ssh/sshd_config \
+    && echo "HostKey /etc/ssh/keys/ssh_host_rsa_key" >> /etc/ssh/sshd_config
 
 # AuthorizedKeysCommand (reads from host mount)
 RUN printf '#!/bin/sh\ncat /host-ssh-keys/authorized_keys 2>/dev/null\n' > /etc/ssh/authorized_keys_command.sh \

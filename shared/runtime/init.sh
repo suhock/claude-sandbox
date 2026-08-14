@@ -6,6 +6,14 @@ GATEWAY_IP=$(getent hosts gateway | awk '{print $1}')
 ip route replace default via "$GATEWAY_IP"
 echo "nameserver $GATEWAY_IP" > /etc/resolv.conf
 
+# Generate sshd host keys into the persistent volume on first start. Keys baked
+# into the image would rotate on every -Rebuild, breaking known_hosts for every
+# client (the CLI can only clear the local machine's).
+mkdir -p /etc/ssh/keys
+[ -f /etc/ssh/keys/ssh_host_ed25519_key ] || ssh-keygen -q -t ed25519 -N "" -f /etc/ssh/keys/ssh_host_ed25519_key
+[ -f /etc/ssh/keys/ssh_host_rsa_key ] || ssh-keygen -q -t rsa -b 3072 -N "" -f /etc/ssh/keys/ssh_host_rsa_key
+chmod 600 /etc/ssh/keys/ssh_host_ed25519_key /etc/ssh/keys/ssh_host_rsa_key
+
 # Remap claude user's UID/GID to match the bind-mounted workspace owner.
 # This is the standard approach for containers that mount host directories
 # (same pattern as VS Code devcontainers). On Linux hosts, the workspace

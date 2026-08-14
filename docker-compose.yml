@@ -62,6 +62,9 @@ services:
       # below nest on top (more-specific path wins), so .claude/.claude.json
       # stay host-visible and the workspace/env caches keep their behavior.
       - claude-home:/home/claude
+      # sshd host keys, kept out of the image so -Rebuild doesn't rotate them
+      # and invalidate every client's known_hosts entry for this sandbox.
+      - ssh-host-keys:/etc/ssh/keys
       - ${DEV_DIR:-/dev/null}:/workspace
       - ${CLAUDE_STATE_DIR:-/dev/null}/.claude:/home/claude/.claude
       - ${CLAUDE_STATE_DIR:-/dev/null}/.claude.json:/home/claude/.claude.json
@@ -72,3 +75,4 @@ volumes:
   # Sandbox plumbing (scripts, tmux/bashrc config) lives in the image under
   # /opt/sandbox, NOT here, so rebuilds always refresh it despite this volume.
   claude-home:
+  ssh-host-keys:
