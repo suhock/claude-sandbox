@@ -187,6 +187,7 @@ Use the IPv4 literal rather than `localhost`. `localhost` resolves to `::1` firs
 
 The **sandbox picker** presents an interactive menu listing all running and stopped sandboxes. Selecting a stopped sandbox will start it automatically.
 
+- Entries are clickable: rows highlight under the pointer, and a click connects (or `Q` quits). The number keys do the same, and are the fallback in terminals that don't report mouse input.
 - Locally, open it directly with `claude-sandbox -Picker` — this runs the picker natively on the host (no SSH, no container round-trip).
 - A container-based picker is also started automatically alongside any sandbox and listens on port 22000. This is the entry point for remote access, where you only need to remember one port.
 

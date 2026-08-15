@@ -19,7 +19,8 @@ $PSNativeCommandArgumentPassing = 'Legacy'
 $SSH_HOST = if ($env:PICKER_SSH_HOST) { $env:PICKER_SSH_HOST } else { "127.0.0.1" }
 
 # ESC literal — Windows PowerShell 5.1 doesn't understand `e, so build it explicitly.
-$ESC = [char]0x1B
+$ESC      = [char]0x1B
+$ESC_CHAR = [char]0x1B
 
 # Color palette (matches picker.sh)
 $C_RESET     = "${ESC}[0m"
@@ -28,13 +29,30 @@ $C_PRIMARY   = "${ESC}[38;5;223m"  # pale yellow
 $C_SECONDARY = "${ESC}[38;5;174m"  # claude code pink
 $C_TERTIARY  = "${ESC}[38;5;246m"  # neutral gray
 $C_STOPPED   = "${ESC}[38;5;240m"  # dark gray
+$C_HOVER     = "${ESC}[48;5;237m"  # hovered row background
+$C_FG        = "${ESC}[39m"        # default foreground, leaves the background intact
 
 $script:Sandboxes = @()
 $script:HostName  = [System.Net.Dns]::GetHostName()
 
+# Screen rows of the clickable entries, filled in by Show-Menu
+$script:CurRow        = 1
+$script:ItemRows      = @()
+$script:QuitRow       = 0
+$script:PromptRow     = 0
+$script:HoverKind     = ""   # "item" | "quit" | "" (currently painted)
+$script:HoverIdx      = -1
+$script:HoverWantKind = ""   # where the pointer is; painted once input goes quiet
+$script:HoverWantIdx  = -1
+$script:PendingSelect = -1
+$script:PendingQuit   = $false
+
 function Write-Line([string]$Text) {
-    # Write with clear-to-end-of-line
-    [Console]::Write("$Text${ESC}[K`n")
+    # Write with clear-to-end-of-line, tracking which terminal row comes next.
+    # The erase runs before the reset so a row that set a background paints it
+    # across the full width; the reset then keeps it from bleeding downward.
+    [Console]::Write("$Text${ESC}[K${ESC}[0m`n")
+    $script:CurRow++
 }
 
 # Alternate screen buffer — keeps the picker's menu out of the client's
@@ -42,6 +60,117 @@ function Write-Line([string]$Text) {
 # output and errors accumulate there and can be reviewed after the fact.
 function Enter-Alt { [Console]::Write("${ESC}[?1049h") }
 function Exit-Alt  { [Console]::Write("${ESC}[?1049l") }
+
+# --- Mouse input -------------------------------------------------------------
+# Mouse reports only reach a Windows console app if the console re-encodes input
+# events as VT sequences (ENABLE_VIRTUAL_TERMINAL_INPUT); without it ReadKey
+# never sees them. Quick-edit mode also has to go, or a click starts a text
+# selection instead of being delivered. Both are restored on exit.
+$script:MouseCapable   = $false
+$script:CanWaitInput   = $false
+$script:StdInHandle    = [IntPtr]::Zero
+$script:SavedInputMode = 0
+$script:Native         = $null
+
+function Initialize-Mouse {
+    try {
+        $members = @'
+[DllImport("kernel32.dll", SetLastError = true)]
+public static extern IntPtr GetStdHandle(int nStdHandle);
+[DllImport("kernel32.dll", SetLastError = true)]
+public static extern bool GetConsoleMode(IntPtr hConsoleHandle, out uint lpMode);
+[DllImport("kernel32.dll", SetLastError = true)]
+public static extern bool SetConsoleMode(IntPtr hConsoleHandle, uint dwMode);
+[DllImport("kernel32.dll", SetLastError = true)]
+public static extern uint WaitForSingleObject(IntPtr hHandle, uint dwMilliseconds);
+'@
+
+        # A type can't be redefined once loaded, and a shell that ran an earlier
+        # copy of this script already holds one. Naming the type after a hash of
+        # its own members means a changed signature list gets a new type instead
+        # of quietly reusing the stale one and failing on the missing method.
+        $name = 'ConsoleMode' + ('{0:x8}' -f ($members.GetHashCode() -band 0x7fffffff))
+        $script:Native = "ClaudeSandbox.$name" -as [type]
+
+        if (-not $script:Native) {
+            Add-Type -Namespace ClaudeSandbox -Name $name -MemberDefinition $members -ErrorAction Stop
+            $script:Native = "ClaudeSandbox.$name" -as [type]
+        }
+
+        $handle = $script:Native::GetStdHandle(-10)  # STD_INPUT_HANDLE
+
+        if ($handle -eq [IntPtr]::Zero -or $handle -eq [IntPtr](-1)) {
+            return
+        }
+
+        $mode = [uint32]0
+
+        if (-not $script:Native::GetConsoleMode($handle, [ref]$mode)) {
+            return
+        }
+
+        # +MOUSE_INPUT +EXTENDED_FLAGS +VIRTUAL_TERMINAL_INPUT, -QUICK_EDIT_MODE
+        $wanted = [uint32](($mode -bor 0x0010 -bor 0x0080 -bor 0x0200) -band (-bnot 0x0040))
+
+        if (-not $script:Native::SetConsoleMode($handle, $wanted)) {
+            return
+        }
+
+        $script:StdInHandle    = $handle
+        $script:SavedInputMode = $mode
+        $script:MouseCapable   = $true
+        $script:CanWaitInput   = $true
+    } catch {
+        # No mouse support (redirected input, older host) — keyboard still works
+        $script:MouseCapable = $false
+    }
+}
+
+# Block until there is something to read, or the refresh falls due. Start-Sleep
+# can't help here: every value below the 15.6ms Windows timer granularity sleeps
+# the full tick anyway, so polling caps hover updates at ~64Hz while still
+# burning a wakeup each tick. The console input handle signals the moment a
+# record lands, so this returns immediately under the mouse and costs nothing idle.
+function Wait-Input([int]$TimeoutMs) {
+    if ($script:CanWaitInput) {
+        $rc = $script:Native::WaitForSingleObject($script:StdInHandle, [uint32]$TimeoutMs)
+
+        if ($rc -ne 0xFFFFFFFF) {
+            # Signalled with nothing readable means the record was one KeyAvailable
+            # discards (key-up, focus). Sleep so that can never become a spin.
+            if (-not [Console]::KeyAvailable) {
+                Start-Sleep -Milliseconds 15
+            }
+
+            return
+        }
+
+        $script:CanWaitInput = $false   # handle isn't waitable here — don't retry
+    }
+
+    Start-Sleep -Milliseconds ([Math]::Min($TimeoutMs, 250))
+}
+
+function Restore-InputMode {
+    if ($script:MouseCapable) {
+        $script:Native::SetConsoleMode($script:StdInHandle, $script:SavedInputMode) | Out-Null
+    }
+}
+
+# 1000 for clicks, 1003 to also report bare motion (so rows can highlight under
+# the pointer), 1006 for SGR-encoded coordinates. Turned off around nested SSH
+# so the remote session owns the mouse.
+function Enable-Mouse {
+    if ($script:MouseCapable) {
+        [Console]::Write("${ESC}[?1000h${ESC}[?1003h${ESC}[?1006h")
+    }
+}
+
+function Disable-Mouse {
+    if ($script:MouseCapable) {
+        [Console]::Write("${ESC}[?1006l${ESC}[?1003l${ESC}[?1000l")
+    }
+}
 
 function Get-Sandboxes {
     $list = New-Object System.Collections.Generic.List[object]
@@ -208,10 +337,63 @@ function Test-SshReady([string]$Target, [int]$Port, [int]$TimeoutMs) {
     }
 }
 
+# Row renderers. They deliberately avoid mid-line resets: a reset would drop the
+# hover background before Write-Line's erase-to-end-of-line paints the row.
+function Get-ItemLine([int]$Index) {
+    $sb  = $script:Sandboxes[$Index]
+    $key = (($Index + 1) % 10)
+    $env = if ($sb.Env) { $sb.Env } else { "unknown" }
+    $ws  = if ($sb.Workspace) { $sb.Workspace } else { "workspace" }
+
+    $bg      = ""
+    $mark    = "  "
+    $stopped = $C_STOPPED
+
+    if ($script:HoverKind -eq "item" -and $script:HoverIdx -eq $Index) {
+        $bg      = $C_HOVER
+        $mark    = "${C_PRIMARY}▸ "
+        $stopped = $C_TERTIARY
+    }
+
+    if ($sb.Running) {
+        return "${bg}${mark}${C_PRIMARY}${key}${C_SECONDARY}  ${ws} (${env})${C_TERTIARY} :$($sb.Port)"
+    }
+
+    return "${bg}${mark}${C_PRIMARY}${key}${stopped}  ${ws} (${env})"
+}
+
+function Get-QuitLine {
+    $bg   = ""
+    $mark = "  "
+
+    if ($script:HoverKind -eq "quit") {
+        $bg   = $C_HOVER
+        $mark = "${C_PRIMARY}▸ "
+    }
+
+    return "${bg}${mark}${C_PRIMARY}Q${C_FG}  Quit"
+}
+
 function Show-Menu {
     # Terminal title + cursor home + hide cursor
     [Console]::Write("${ESC}]0;🟨 $script:HostName`a")
     [Console]::Write("${ESC}[?25l${ESC}[H")
+
+    $script:CurRow   = 1
+    $script:ItemRows = @()
+
+    # A full draw paints the pointer's current position, so any pending hover
+    # update is satisfied by it rather than repainting a row straight after
+    $script:HoverKind = $script:HoverWantKind
+    $script:HoverIdx  = $script:HoverWantIdx
+
+    # The hovered sandbox may have disappeared since the last draw
+    if ($script:HoverKind -eq "item" -and $script:HoverIdx -ge $script:Sandboxes.Count) {
+        $script:HoverKind     = ""
+        $script:HoverIdx      = -1
+        $script:HoverWantKind = ""
+        $script:HoverWantIdx  = -1
+    }
 
     Write-Line ""
     Write-Line "${C_PRIMARY} ▖▖▖ ▟▙ ▗▗▗ ${C_RESET}"
@@ -235,25 +417,216 @@ function Show-Menu {
         Write-Line ""
 
         for ($i = 0; $i -lt $script:Sandboxes.Count; $i++) {
-            $sb  = $script:Sandboxes[$i]
-            $key = (($i + 1) % 10)
-            $env = if ($sb.Env) { $sb.Env } else { "unknown" }
-            $ws  = if ($sb.Workspace) { $sb.Workspace } else { "workspace" }
-
-            if ($sb.Running) {
-                Write-Line "  ${C_PRIMARY}${key}${C_RESET}  ${C_SECONDARY}${ws} (${env})${C_RESET} ${C_TERTIARY}:$($sb.Port)${C_RESET}"
-            } else {
-                Write-Line "  ${C_PRIMARY}${key}${C_RESET}  ${C_STOPPED}${ws} (${env})${C_RESET}"
-            }
+            $script:ItemRows += $script:CurRow
+            Write-Line (Get-ItemLine $i)
         }
     }
 
     Write-Line ""
-    Write-Line "  ${C_PRIMARY}Q${C_RESET}  Quit"
+    $script:QuitRow = $script:CurRow
+    Write-Line (Get-QuitLine)
     Write-Line ""
 
     # Prompt + clear to end of screen + show cursor
+    $script:PromptRow = $script:CurRow
     [Console]::Write("  ${C_TERTIARY}>${C_RESET} ${ESC}[J${ESC}[?25h")
+}
+
+# A row repaint, as a string — the caller batches these into one console write
+function Get-RowPaint([int]$Row, [string]$Text) {
+    return "${ESC}[${Row};1H$Text${ESC}[K${ESC}[0m"
+}
+
+# Paint the highlight where the pointer actually is. Called when the input queue
+# is empty, so a burst of motion reports costs one repaint instead of one each.
+# The whole update goes out in a single [Console]::Write: each console write
+# costs ~0.15ms, and five of them per repaint was most of the cost.
+function Update-Hover {
+    $Kind  = $script:HoverWantKind
+    $Index = $script:HoverWantIdx
+
+    if ($Kind -eq $script:HoverKind -and $Index -eq $script:HoverIdx) {
+        return
+    }
+
+    $oldKind = $script:HoverKind
+    $oldIdx  = $script:HoverIdx
+
+    $script:HoverKind = $Kind
+    $script:HoverIdx  = $Index
+
+    $paint = "${ESC}[?25l"
+
+    if ($oldKind -eq "item" -and $oldIdx -lt $script:ItemRows.Count) {
+        $paint += Get-RowPaint $script:ItemRows[$oldIdx] (Get-ItemLine $oldIdx)
+    } elseif ($oldKind -eq "quit") {
+        $paint += Get-RowPaint $script:QuitRow (Get-QuitLine)
+    }
+
+    if ($Kind -eq "item" -and $Index -lt $script:ItemRows.Count) {
+        $paint += Get-RowPaint $script:ItemRows[$Index] (Get-ItemLine $Index)
+    } elseif ($Kind -eq "quit") {
+        $paint += Get-RowPaint $script:QuitRow (Get-QuitLine)
+    }
+
+    [Console]::Write($paint + "${ESC}[$($script:PromptRow);5H${ESC}[?25h")
+}
+
+# Which entry (if any) sits on terminal row $Row: the item's index, -2 for the
+# quit row, -1 for neither. An int, not a "kind:index" string, so the hot path
+# doesn't allocate and split one per report.
+function Get-RowHit([int]$Row) {
+    for ($i = 0; $i -lt $script:ItemRows.Count; $i++) {
+        if ($script:ItemRows[$i] -eq $Row) {
+            return $i
+        }
+    }
+
+    if ($Row -eq $script:QuitRow) {
+        return -2
+    }
+
+    return -1
+}
+
+function Read-KeyOrNull([int]$TimeoutMs) {
+    # The rest of a sequence is normally already buffered, so take that path
+    # before allocating a deadline — this runs several times per mouse report.
+    if ([Console]::KeyAvailable) {
+        return [Console]::ReadKey($true).KeyChar
+    }
+
+    $deadline = [datetime]::Now.AddMilliseconds($TimeoutMs)
+
+    while (-not [Console]::KeyAvailable) {
+        if ([datetime]::Now -ge $deadline) {
+            return $null
+        }
+
+        Start-Sleep -Milliseconds 1
+    }
+
+    return [Console]::ReadKey($true).KeyChar
+}
+
+# Parse the remainder of an SGR mouse report (ESC [ < b ; x ; y M|m) and act on it.
+# The read loop is inlined rather than calling Read-KeyOrNull per character: a
+# PowerShell function call costs more than the work it does here, and this runs
+# ~10 times per report at hundreds of reports a second while the mouse moves.
+function Read-MouseReport {
+    $seq      = ""
+    $final    = ""
+    $deadline = [datetime]::Now.AddMilliseconds(50)
+
+    while ($true) {
+        if (-not [Console]::KeyAvailable) {
+            if ([datetime]::Now -ge $deadline) {
+                return
+            }
+
+            Start-Sleep -Milliseconds 1
+            continue
+        }
+
+        $c = [Console]::ReadKey($true).KeyChar
+
+        if ($c -ceq 'M' -or $c -ceq 'm') {
+            $final = [string]$c
+            break
+        }
+
+        if (($c -ge '0' -and $c -le '9') -or $c -eq ';') {
+            $seq += $c
+            continue
+        }
+
+        # Truncated report — consume through the next final byte so its leftovers
+        # can't land on the menu as keystrokes and connect to a sandbox
+        while ($true) {
+            $d = Read-KeyOrNull 50
+
+            if ($null -eq $d -or $d -match '^[@-~]$') {
+                return
+            }
+        }
+    }
+
+    $parts = $seq -split ';'
+
+    if ($parts.Count -lt 3) {
+        return
+    }
+
+    $button = [int]$parts[0]
+    $row    = [int]$parts[2]
+
+    # Wheel and extra buttons (bits 6-7) never select
+    if ($button -band 192) {
+        return
+    }
+
+    $hit = Get-RowHit $row   # >=0 item index, -2 quit, -1 nothing
+
+    # Motion (bit 5) and releases only move the highlight. The release test must
+    # be case-sensitive: -eq would match the 'M' of a press and swallow every click.
+    if (($button -band 32) -or $final -ceq 'm') {
+        # Only record where the pointer is — the repaint happens once the input
+        # queue drains, so a fast drag can't spend its time redrawing rows it has
+        # already left behind.
+        if ($hit -ge 0) {
+            $script:HoverWantKind = "item"
+            $script:HoverWantIdx  = $hit
+        } elseif ($hit -eq -2) {
+            $script:HoverWantKind = "quit"
+            $script:HoverWantIdx  = -1
+        } else {
+            $script:HoverWantKind = ""
+            $script:HoverWantIdx  = -1
+        }
+
+        return
+    }
+
+    # Left button press on an entry
+    if (($button -band 3) -eq 0) {
+        if ($hit -ge 0) {
+            $script:PendingSelect = $hit
+        } elseif ($hit -eq -2) {
+            $script:PendingQuit = $true
+        }
+    }
+}
+
+# An escape key arrived: mouse report, or a key sequence to swallow
+function Read-EscapeSequence {
+    # 50ms per key: enough slack for a report that arrives split over a slow link
+    $c1 = Read-KeyOrNull 50
+
+    # A lone Esc, or an SS3 key — nothing here drives the menu
+    if ($c1 -ne '[') {
+        return
+    }
+
+    $c2 = Read-KeyOrNull 50
+
+    if ($c2 -eq '<') {
+        Read-MouseReport
+        return
+    }
+
+    # Arrow keys and friends: discard through the sequence's final byte (0x40-0x7e)
+    # rather than a fixed count, so the keystroke after it survives.
+    if ($c2 -match '^[@-~]$') {
+        return
+    }
+
+    for ($n = 0; $n -lt 16; $n++) {
+        $c = Read-KeyOrNull 50
+
+        if ($null -eq $c -or $c -match '^[@-~]$') {
+            return
+        }
+    }
 }
 
 # NOTE: ssh is invoked inline at the call sites (not from a function) so that
@@ -280,15 +653,28 @@ try {
     $refreshInterval  = [timespan]::FromSeconds(2)
     $menuState        = ""
     $lastCols         = [Console]::WindowWidth
+    $mouseReady       = $false
 
     while ($true) {
+        # One probe per pass — everything below keys off whether input is waiting
+        $pending = [Console]::KeyAvailable
+
+        if (-not $pending) {
+            # Queue drained: settle the highlight on the pointer's last position
+            Update-Hover
+        }
+
         # Detect terminal resize
         if ([Console]::WindowWidth -ne $lastCols) {
             $lastCols = [Console]::WindowWidth
             $redraw = $true
         }
 
-        if ($redraw -or (([datetime]::Now - $lastDraw) -ge $refreshInterval)) {
+        # The periodic refresh waits for a quiet input queue — its two `docker ps`
+        # calls block for ~150ms, and mouse reports pile up behind them, which is
+        # what makes hover feel laggy. A forced redraw is never deferred, or a user
+        # who keeps the mouse moving would never get a menu at all.
+        if ($redraw -or ((([datetime]::Now - $lastDraw) -ge $refreshInterval) -and -not $pending)) {
             $prevState = $menuState
             Get-Sandboxes
             $menuState = Get-MenuState
@@ -301,34 +687,52 @@ try {
             $lastDraw = [datetime]::Now
         }
 
-        # Poll for keypress
-        if (-not [Console]::KeyAvailable) {
-            Start-Sleep -Milliseconds 250
+        # Deferred until after the first paint: compiling the P/Invoke shim costs
+        # about half a second, which is too much to spend before the menu appears
+        if (-not $mouseReady) {
+            Initialize-Mouse
+            Enable-Mouse
+            $mouseReady = $true
+        }
+
+        # Wait for input rather than polling for it, so hover tracks the pointer
+        # instead of catching up in 250ms jumps
+        if (-not $pending) {
+            Wait-Input 200
             continue
         }
 
         $key = [Console]::ReadKey($true)
         $ch  = $key.KeyChar
+        $idx = -1
 
-        if ($ch -eq 'Q' -or $ch -eq 'q') {
+        if ($ch -eq $ESC_CHAR) {
+            # Mouse reports and other escape sequences arrive one key at a time
+            Read-EscapeSequence
+
+            if ($script:PendingQuit) {
+                break
+            }
+
+            $idx = $script:PendingSelect
+            $script:PendingSelect = -1
+        }
+        elseif ($ch -eq 'Q' -or $ch -eq 'q') {
             [Console]::Write("$ch`n")
             break
         }
-
-        # Only digits drive the menu; ignore arrows and other keys
-        if ($ch -notmatch '^\d$') {
-            continue
+        elseif ($ch -match '^\d$') {
+            $idx = (([int][string]$ch) + 9) % 10
         }
 
-        $idx = (([int][string]$ch) + 9) % 10
-
-        if ($idx -ge $script:Sandboxes.Count) {
+        if ($idx -lt 0 -or $idx -ge $script:Sandboxes.Count) {
             continue
         }
 
         $sb = $script:Sandboxes[$idx]
         $rc = 0
 
+        Disable-Mouse
         # Drop to the normal screen so connection output lands in scrollback
         Exit-Alt
 
@@ -354,10 +758,24 @@ try {
         }
 
         Enter-Alt
+        Enable-Mouse
+
+        # The pointer has been out of our hands for the whole session
+        $script:HoverKind     = ""
+        $script:HoverIdx      = -1
+        $script:HoverWantKind = ""
+        $script:HoverWantIdx  = -1
+
+        while ([Console]::KeyAvailable) {
+            [Console]::ReadKey($true) | Out-Null
+        }
+
         $redraw = $true
     }
 }
 finally {
+    Disable-Mouse
+    Restore-InputMode
     [Console]::CursorVisible = $prevCursor
     [Console]::Write("${ESC}[?25h")
     Exit-Alt
