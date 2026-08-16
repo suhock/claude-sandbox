@@ -1,11 +1,10 @@
 #!/bin/bash
 set -euo pipefail
 
-# Install every supported PHP version side by side from the Ondřej Surý repo
-# (packages.sury.org). These are prebuilt .debs, so nothing compiles here.
-# 7.4 and 8.0 are EOL upstream but Surý still ships them for bookworm.
-# 8.6 has no packages in the Surý bookworm repo yet, so it can't be added here
-# (this env installs prebuilt .debs only — no from-source builds).
+# Install every supported PHP version side by side from Ondřej Surý's ondrej/php
+# PPA (the Ubuntu counterpart of packages.sury.org). These are prebuilt .debs,
+# so nothing compiles here. 7.4 and 8.0 are EOL upstream but the PPA still ships
+# them for noble.
 VERSIONS="7.4 8.0 8.1 8.2 8.3 8.4 8.5"
 
 # Per-version extensions, installed as php$v-$e. pcntl is compiled into the CLI
@@ -25,12 +24,14 @@ VERSIONS="7.4 8.0 8.1 8.2 8.3 8.4 8.5"
 # pcov stays loaded and drives PHPUnit line coverage cheaply.
 EXTENSIONS="cli apcu bcmath curl gd gmp imagick intl mbstring mysql pcov pgsql readline redis soap sqlite3 tidy xdebug xml zip"
 
-# --- Surý repo ---
+# --- ondrej/php PPA ---
 apt-get update && apt-get install -y --no-install-recommends \
-    apt-transport-https ca-certificates curl gnupg lsb-release unzip
+    apt-transport-https ca-certificates curl gnupg unzip
 
-curl -sSL https://packages.sury.org/php/apt.gpg -o /etc/apt/trusted.gpg.d/php.gpg
-echo "deb https://packages.sury.org/php/ $(lsb_release -sc) main" \
+. /etc/os-release
+curl -fsSL "https://keyserver.ubuntu.com/pks/lookup?op=get&search=0xB8DC7E53946656EFBCE4C1DD71DAEAAB4AD4CAB6" \
+    | gpg --dearmor -o /etc/apt/trusted.gpg.d/php.gpg
+echo "deb https://ppa.launchpadcontent.net/ondrej/php/ubuntu $VERSION_CODENAME main" \
     > /etc/apt/sources.list.d/php.list
 
 # --- Install all versions + extensions ---

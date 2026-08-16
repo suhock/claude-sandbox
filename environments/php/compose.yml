@@ -4,7 +4,7 @@ services:
       context: ${SANDBOX_ROOT}
       dockerfile: shared/Dockerfile
       args:
-        BASE_IMAGE: debian:bookworm-slim
+        BASE_IMAGE: ubuntu:24.04
         ENV_NAME: php
     volumes:
       - ${HOME:-/dev/null}/.composer/cache:/home/claude/.composer/cache

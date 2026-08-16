@@ -3,8 +3,20 @@ set -euo pipefail
 
 # --- Packages ---
 apt-get update && apt-get install -y \
-    git curl bash iproute2 libcap2-bin \
+    curl ca-certificates gnupg bash iproute2 libcap2-bin \
     openssh-server tmux sudo
+
+# --- git from the git-core PPA ---
+# Ubuntu ships 2.43 and Debian has no git in backports at any suite, so the PPA
+# is the only apt source that tracks upstream. It is Ubuntu-only by construction:
+# fail loudly rather than silently falling back to an old distro git.
+. /etc/os-release
+[ "$ID" = "ubuntu" ] || { echo "git-core PPA requires an Ubuntu base image (got '$ID')" >&2; exit 1; }
+curl -fsSL "https://keyserver.ubuntu.com/pks/lookup?op=get&search=0xF911AB184317630C59970973E363C90F8F1B6217" \
+    | gpg --dearmor -o /etc/apt/trusted.gpg.d/git-core.gpg
+echo "deb https://ppa.launchpadcontent.net/git-core/ppa/ubuntu $VERSION_CODENAME main" \
+    > /etc/apt/sources.list.d/git-core.list
+apt-get update && apt-get install -y git
 
 # Install Node.js only if not already present (e.g., node:* base images)
 if ! command -v node &>/dev/null; then

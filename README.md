@@ -367,7 +367,7 @@ claude-sandbox -Environment dotnet
 claude-sandbox -Environment php
 ```
 
-- **Image:** `debian:bookworm-slim` with PHP from the [Ondřej Surý repo](https://packages.sury.org)
+- **Image:** `ubuntu:24.04` with PHP from Ondřej Surý’s [ondrej/php PPA](https://launchpad.net/~ondrej/+archive/ubuntu/php)
 - **Versions:** `7.4`, `8.0`, `8.1`, `8.2`, `8.3`, `8.4`, `8.5` — all installed side by side (7.4/8.0 are EOL upstream; 8.5 is the current stable)
 - Extensions (every version): `xml` (dom/simplexml/xmlwriter — hard-required by PHPUnit and most frameworks), `mbstring`, `curl`, `intl`, `bcmath`, `gmp`, `zip`, `gd`, `imagick`, `tidy`, `soap`, `apcu`, `redis`, `readline`, `pcntl`, plus database drivers for MySQL (`mysqli`/`pdo_mysql`), PostgreSQL (`pgsql`/`pdo_pgsql`) and SQLite (`sqlite3`/`pdo_sqlite`). Common built-ins (`pdo`, `phar`, `tokenizer`, `fileinfo`, `ctype`, …) come with the base packages.
 - Default `php` is 8.5. Call any version directly (`php8.1 script.php`), or switch the default with the `use-php` helper:
@@ -394,7 +394,7 @@ claude-sandbox -Environment php
 claude-sandbox -Environment base
 ```
 
-- **Image:** `node:22-bookworm-slim`
+- **Image:** `ubuntu:24.04` (Node.js 22 from NodeSource)
 - Node.js v22 pre-installed
 - No additional setup beyond the shared tooling
 
