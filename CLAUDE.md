@@ -34,7 +34,7 @@ There are no tests or linters in this project.
 
 **Container startup chain:** `init.sh` (root: resolves gateway via Docker DNS, sets routes and DNS, drops NET_ADMIN via capsh) → `entrypoint.sh` (claude user: syncs plugins, kicks off a background `claude update`, starts sshd) → SSH login triggers `tmux-picker.sh` via bashrc.
 
-**Networking:** Docker assigns subnets and IPs automatically. The claude container's `init.sh` resolves the gateway via Docker DNS, then sets it as the default route and DNS server. Instance names are derived from SHA256(WorkDir:Environment). SSH ports are allocated from 22001-22999 on first launch and persisted in the instance's state directory (`~/.claude-sandbox/<instance-name>/port`).
+**Networking:** Docker assigns subnets and IPs automatically. The claude container's `init.sh` resolves the gateway via Docker DNS, then sets it as the default route and DNS server. Instance names are `<workdir-basename>-<env>-<SHA256(WorkDir:Environment)[0:8]>`. The basename is slugged to `[a-z0-9_-]` because it reaches Docker as the Compose project name (`claude-<instance-name>`), which rejects anything else — a directory like `grassroot.git` otherwise fails every compose call. Slugging only the basename and not the hash input keeps names that collapse together (`foo.git`/`foo-git`) on distinct instances, and leaves every already-valid name byte-identical, so existing sandboxes keep their identity. SSH ports are allocated from 22001-22999 on first launch and persisted in the instance's state directory (`~/.claude-sandbox/<instance-name>/port`).
 
 ## Key Design Decisions
 

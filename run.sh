@@ -84,7 +84,13 @@ get_instance_name() {
     workdir_name="$(basename "$normalized")"
     local hash
     hash="$(echo -n "${normalized}:${env_name}" | sha256sum | cut -c1-8)"
-    echo "${workdir_name}-${env_name}-${hash}"
+    # Compose project names allow only [a-z0-9_-], so slug the basename. The hash
+    # is over the raw path, so names that collapse together (foo.git / foo-git)
+    # still get distinct instances.
+    local slug
+    slug="$(printf '%s' "$workdir_name" | sed 's/[^a-z0-9_-][^a-z0-9_-]*/-/g; s/^-//; s/-$//')"
+    [ -n "$slug" ] || slug="workspace"
+    echo "${slug}-${env_name}-${hash}"
 }
 
 find_available_port() {

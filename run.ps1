@@ -187,7 +187,13 @@ function Get-InstanceName([string]$Env) {
         )
     ).Replace('-', '').Substring(0, 8).ToLower()
 
-    "$WorkDirName-$Env-$hash"
+    # Compose project names allow only [a-z0-9_-], so slug the basename. The hash
+    # is over the raw path, so names that collapse together (foo.git / foo-git)
+    # still get distinct instances.
+    $slug = ($WorkDirName -creplace '[^a-z0-9_-]+', '-').Trim('-')
+    if (-not $slug) { $slug = 'workspace' }
+
+    "$slug-$Env-$hash"
 }
 
 function Find-AvailablePort {
