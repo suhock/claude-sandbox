@@ -5,7 +5,7 @@ A Docker-based development environment for Windows and Linux that provides isola
 ## Key Features
 
 ### Security
-- **File system** — Only your project directory is bind-mounted into the container. Claude can read and write files there but has no access to the rest of your host filesystem.
+- **File system** — Only your project directory is bind-mounted into the container. Claude can read and write files there but has no access to the rest of your host filesystem, unless you explicitly add more directories with [`-Mount`](#mounting-directories).
 - **Networking** — All outbound traffic is routed through an iptables gateway with DNS-based filtering. Only Anthropic domains necessary for Claude Code and specifically specified domains whitelisted for the development environment are allowed.
 
 ### Convenience
@@ -42,7 +42,7 @@ A Docker-based development environment for Windows and Linux that provides isola
 Each project has two containers:
 
 - **Gateway** -- iptables-based network gateway + DNSmasq DNS server. All outbound traffic from the sandbox is routed through this gateway, which only allows HTTPS connections to Anthropic-owned domains by default.
-- **Claude** -- The development container. Runs SSH, tmux, and Claude Code. Your project directory is bind-mounted at `/workspace`.
+- **Claude** -- The development container. Runs SSH, tmux, and Claude Code. Your project directory is bind-mounted at `/workspace`, alongside any other directories you [mount](#mounting-directories).
 
 Additionally, there is a lightweight management container that discovers all running and stopped sandboxes via the Docker socket. It provides a single SSH entry point (port 22000) with an interactive menu for selecting and connecting to sandboxes. It's started automatically alongside any sandbox.
 
@@ -72,18 +72,22 @@ Additionally, there is a lightweight management container that discovers all run
 
 3. Restart your terminal so the PATH change takes effect.
 
+The Windows wrapper declares the same parameters as `run.ps1` so tab completion works, so re-run `.\install.ps1` after pulling a version that adds new options -- otherwise the wrapper rejects them as unknown.
+
 ## Usage
 
 ### Launching a sandbox
 
 ```powershell
-claude-sandbox [-Start] [-Environment <name>] [-WorkDir <path>] [-SshPort <port>]
+claude-sandbox [-Start] [-Environment <name>] [-WorkDir <path>] [-SshPort <port>] [-Mount <spec>[,<spec>...]]
 claude-sandbox -Restart [-Environment <name>] [-SshPort <port>]
 claude-sandbox -Rebuild [-NoCache] [-Environment <name>] [-WorkDir <path>] [-SshPort <port>]
 claude-sandbox -Connect [-Environment <name>]
 claude-sandbox -UpdateClaude [-Environment <name>]
 claude-sandbox -AllowDomain <domain>[,<domain>...] [-Environment <name>]
 claude-sandbox -ListDomains [-Environment <name>]
+claude-sandbox -RemoveMount <container-path>[,<path>...] [-Environment <name>]
+claude-sandbox -ListMounts [-Environment <name>]
 claude-sandbox -Picker
 claude-sandbox -CopySshKeys
 claude-sandbox -AddFirewallRule [-Environment <name>]
@@ -101,6 +105,7 @@ claude-sandbox -AddFirewallRule [-Environment <name>]
 | `-UpdateClaude`    | Update Claude Code in place in the persistent home volume (no image rebuild) |
 | `-AllowDomain`     | Allow domains through the gateway of a running sandbox (see [below](#network-security)) |
 | `-ListDomains`     | Print the domains the running sandbox's gateway currently allows |
+| `-ListMounts`      | Print the directories mounted into this sandbox (see [below](#mounting-directories)) |
 | `-Picker`          | Open the sandbox picker (interactive menu)            |
 | `-CopySshKeys`     | Import SSH keys from `~/.ssh` (see [below](#ssh-authentication)) |
 | `-AddFirewallRule` | Open SSH ports (sandbox + picker) in Windows Firewall (requests elevation) |
@@ -110,8 +115,10 @@ claude-sandbox -AddFirewallRule [-Environment <name>]
 | Option          | Description                                           |
 |-----------------|-------------------------------------------------------|
 | `-Environment`  | Runtime environment (inferred if only one exists for directory) |
-| `-WorkDir`       | Workspace directory (default: current directory)       |
+| `-WorkDir`       | Workspace directory; seeded as the `/workspace` mount on first launch (default: current directory) |
 | `-SshPort`      | SSH port on the host (default: auto-assigned, range 22001-22999) |
+| `-Mount`        | Directory to mount: `<host-path>:<container-path>[:ro]` (see [below](#mounting-directories)) |
+| `-RemoveMount`  | Drop a mount by its container path, `/workspace` included |
 
 If you've previously launched a sandbox for a directory and there is only one environment associated with it, you can omit `-Environment` and it will be inferred automatically:
 
@@ -136,6 +143,43 @@ claude-sandbox -AddFirewallRule
 
 # Restart a running sandbox
 claude-sandbox -Restart
+```
+
+### Mounting directories
+
+Each instance has a **mount list**, and `-WorkDir` is simply its first entry: on an instance's first launch the workspace directory is seeded into the list as `/workspace`. From then on it is an ordinary mount that can be repointed or removed like any other. `-Mount` takes one `<host-path>:<container-path>[:ro]` spec per directory:
+
+```powershell
+# A shared library checked out next to the project
+claude-sandbox -Mount D:\dev\shared-lib:/shared
+
+# Several at once; :ro makes the mount read-only
+claude-sandbox -Mount D:\dev\shared-lib:/shared,D:\docs\reference:/reference:ro
+
+# Inspect and drop mounts (by container path)
+claude-sandbox -ListMounts
+claude-sandbox -RemoveMount /reference
+
+# The workspace is not special: repoint it, drop it, or put it back
+claude-sandbox -Mount D:\dev\other-repo:/workspace
+claude-sandbox -RemoveMount /workspace
+claude-sandbox -Mount .:/workspace
+```
+
+- The host path must already exist -- it is never created for you, which would otherwise leave a root-owned empty directory behind. Relative paths are resolved against the current directory. The container path must be absolute, and cannot shadow a path the sandbox needs for itself (`/home/claude`, `/opt/sandbox`, `/init.sh`, ...).
+- Mounts belong to the **instance** (workspace + environment), not to the environment, so two sandboxes of the same environment can mount different things. They are recorded in `~\.claude-sandbox\<instance-name>\.claude-sandbox.json` and applied through a generated Compose override (`mounts.compose.yml`) in the same directory, so they survive `-Restart` and `-Rebuild`.
+- Adding or removing a mount on a **running** sandbox recreates the sandbox container, because Docker fixes a container's mounts at creation. Running tmux sessions are lost; the gateway and the persistent home volume are untouched. Mounting the same thing again is a no-op and does not recreate anything.
+- Re-mounting a container path that is already in use replaces that entry, so `-Mount D:\other:/shared` repoints `/shared`.
+- `-WorkDir` seeds `/workspace` **once**, when the instance's mount list is first created. Removing `/workspace` therefore sticks -- later launches from the same directory will not silently put it back. The instance is still named after `-WorkDir` either way, since the instance name is a hash of that path plus the environment. With no `/workspace` mount the container falls back to the empty `/workspace` directory in the image, which the `claude` user owns, so shells and tmux still start there.
+
+> **Warning:** every mount is host filesystem access granted to an AI agent, with your user's permissions. Mount the narrowest directory that does the job, prefer `:ro` for anything the sandbox only needs to read, and avoid mounting whole drives or your home directory.
+
+On Linux, `--mount` and `--remove-mount` are repeatable rather than comma-separated:
+
+```bash
+claude-sandbox --mount /srv/shared-lib:/shared --mount /srv/docs:/reference:ro
+claude-sandbox --list-mounts
+claude-sandbox --remove-mount /reference
 ```
 
 ### SSH authentication
@@ -253,7 +297,7 @@ When you SSH in, you're automatically attached to a tmux session. On first conne
 Each combination of workspace path + environment name produces a **stable instance**:
 
 - The instance name is derived from a hash, so running the same command again reconnects to the existing container.
-- Per-instance state (Claude config, SSH host keys) is stored in `~\.claude-sandbox\<instance-name>\`.
+- Per-instance state (Claude config, allowed domains, extra mounts) is stored in `~\.claude-sandbox\<instance-name>\`.
 - Multiple sandboxes can run concurrently on different ports.
 
 To fully remove an instance, stop the container and delete its state directory:

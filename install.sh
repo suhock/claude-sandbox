@@ -39,8 +39,11 @@ _claude_sandbox() {
         --workdir)
             COMPREPLY=($(compgen -d -- "$cur"))
             ;;
+        --mount)
+            COMPREPLY=($(compgen -d -- "$cur"))
+            ;;
         *)
-            COMPREPLY=($(compgen -W "--start --rebuild --restart --connect --picker --copy-ssh-keys --environment --workdir --ssh-port --sandbox-dev" -- "$cur"))
+            COMPREPLY=($(compgen -W "--start --rebuild --no-cache --restart --connect --update-claude --allow-domain --list-domains --mount --remove-mount --list-mounts --picker --copy-ssh-keys --environment --workdir --ssh-port --sandbox-dev" -- "$cur"))
             ;;
     esac
 }

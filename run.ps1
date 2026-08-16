@@ -13,6 +13,9 @@ param(
     [switch]$UpdateClaude,
     [string[]]$AllowDomain = @(),
     [switch]$ListDomains,
+    [string[]]$Mount = @(),
+    [string[]]$RemoveMount = @(),
+    [switch]$ListMounts,
     [switch]$SandboxDev,
     [switch]$NoCache
 )
@@ -29,22 +32,42 @@ if (-not (Test-Path $SandboxDir)) {
 
 $AuthorizedKeysFile = Join-Path $SandboxDir "authorized_keys"
 
+# Container paths the sandbox itself mounts; -Mount must not shadow them.
+# /workspace is deliberately absent - it is an ordinary mount, seeded from -WorkDir.
+$ReservedMountTargets = @(
+    "/home/claude", "/home/claude/.claude", "/home/claude/.claude.json",
+    "/host-plugins", "/host-ssh-keys", "/host-ssh-keys/authorized_keys",
+    "/etc/ssh/keys", "/opt/sandbox", "/init.sh", "/entrypoint.sh"
+)
+
+# Set when -Mount/-RemoveMount actually changed the set, so a running sandbox is recreated
+$MountsChanged = $false
+
 # The list of valid values for -Environment
 $ValidEnvironments = Get-ChildItem -Directory (Join-Path $PSScriptRoot "environments") | ForEach-Object { $_.Name }
 
 # --- Functions ---
 
 function Main {
-    $ExclusiveFlags = @(@($Start, $Rebuild, $Restart, $Connect, $Picker, $CopySshKeys, $AddFirewallRule, $UpdateClaude, ($AllowDomain.Count -gt 0), $ListDomains) | Where-Object { $_ })
-    if ($SandboxDev -and ($Connect -or $CopySshKeys -or $AddFirewallRule -or $UpdateClaude -or $ListDomains -or $AllowDomain.Count -gt 0)) {
+    $ExclusiveFlags = @(@($Start, $Rebuild, $Restart, $Connect, $Picker, $CopySshKeys, $AddFirewallRule, $UpdateClaude, ($AllowDomain.Count -gt 0), $ListDomains, $ListMounts) | Where-Object { $_ })
+    if ($SandboxDev -and ($Connect -or $CopySshKeys -or $AddFirewallRule -or $UpdateClaude -or $ListDomains -or $ListMounts -or $AllowDomain.Count -gt 0)) {
         Write-Error "-SandboxDev can only be used with -Start, -Rebuild, -Restart, or -Picker"
         exit 1
     }
 
     if ($ExclusiveFlags.Count -gt 1) {
-        Write-Error "Only one of -Start, -Rebuild, -Restart, -Connect, -Picker, -CopySshKeys, -AddFirewallRule, -UpdateClaude, -AllowDomain, -ListDomains can be specified"
+        Write-Error "Only one of -Start, -Rebuild, -Restart, -Connect, -Picker, -CopySshKeys, -AddFirewallRule, -UpdateClaude, -AllowDomain, -ListDomains, -ListMounts can be specified"
         exit 1
     }
+
+    if (($Mount.Count -gt 0 -or $RemoveMount.Count -gt 0) -and
+        ($Connect -or $Picker -or $CopySshKeys -or $AddFirewallRule -or $UpdateClaude -or $ListDomains -or $ListMounts -or $AllowDomain.Count -gt 0)) {
+        Write-Error "-Mount/-RemoveMount can only be used with -Start, -Rebuild, or -Restart"
+        exit 1
+    }
+
+    # Reject bad specs before any state directory or port is claimed
+    foreach ($spec in $Mount) { ConvertTo-Mount $spec | Out-Null }
 
     if ($NoCache -and -not $Rebuild) {
         Write-Error "-NoCache can only be used with -Rebuild"
@@ -93,6 +116,11 @@ function Main {
         exit (Invoke-GatewayDomains @("allow-domain", "--list"))
     }
 
+    if ($ListMounts) {
+        Show-Mounts (Get-InstanceName $Environment)
+        return
+    }
+
     if ($Connect) {
         Invoke-Connect
     } elseif ($Restart) {
@@ -108,7 +136,7 @@ function Show-Usage {
     Write-Host ""
     Write-Host "Usage:"
     Write-Host "  claude-sandbox [-Start] [-Environment <name>] [-WorkDir <path>]"
-    Write-Host "                 [-SshPort <port>]"
+    Write-Host "                 [-SshPort <port>] [-Mount <spec>[,<spec>...]]"
     Write-Host "  claude-sandbox -Restart [-Environment <name>] [-WorkDir <path>]"
     Write-Host "                 [-SshPort <port>]"
     Write-Host "  claude-sandbox -Rebuild [-NoCache] [-Environment <name>] [-WorkDir <path>]"
@@ -117,6 +145,8 @@ function Show-Usage {
     Write-Host "  claude-sandbox -UpdateClaude [-Environment <name>]"
     Write-Host "  claude-sandbox -AllowDomain <domain>[,<domain>...] [-Environment <name>]"
     Write-Host "  claude-sandbox -ListDomains [-Environment <name>]"
+    Write-Host "  claude-sandbox -RemoveMount <container-path>[,<path>...] [-Environment <name>]"
+    Write-Host "  claude-sandbox -ListMounts [-Environment <name>]"
     Write-Host "  claude-sandbox -Picker"
     Write-Host "  claude-sandbox -CopySshKeys"
     Write-Host "  claude-sandbox -AddFirewallRule [-Environment <name>]"
@@ -132,14 +162,18 @@ function Show-Usage {
     Write-Host "  -UpdateClaude     Update Claude Code in the persistent home volume (no rebuild)"
     Write-Host "  -AllowDomain      Allow domains through the gateway now (no rebuild, persists)"
     Write-Host "  -ListDomains      List the domains the gateway currently allows"
+    Write-Host "  -ListMounts       List the directories mounted into the sandbox"
     Write-Host "  -Picker           Open the native sandbox picker (interactive menu)"
     Write-Host "  -CopySshKeys      Populate ~/.claude-sandbox/authorized_keys from ~/.ssh"
     Write-Host "  -AddFirewallRule  Open the SSH port in Windows Firewall (requests UAC)"
     Write-Host ""
     Write-Host "Options:"
     Write-Host "  -Environment  Runtime environment (inferred if only one exists for directory)"
-    Write-Host "  -WorkDir       Workspace directory (default: current directory)"
+    Write-Host "  -WorkDir       Workspace directory, mounted at /workspace on first launch"
+    Write-Host "                (default: current directory)"
     Write-Host "  -SshPort      SSH port (default: auto-assigned)"
+    Write-Host "  -Mount        Directory to mount: <host-path>:<container-path>[:ro]"
+    Write-Host "  -RemoveMount  Drop a mount by its container path (including /workspace)"
     Write-Host ""
 }
 
@@ -167,16 +201,185 @@ function Find-AvailablePort {
     exit 1
 }
 
-function Get-SshPort([string]$InstanceName) {
-    if ($SshPort -ne 0) { return $SshPort }
-    $ConfigFile = Join-Path (Join-Path $SandboxDir $InstanceName) ".claude-sandbox.json"
+function Get-ConfigFile([string]$InstanceName) {
+    Join-Path (Join-Path $SandboxDir $InstanceName) ".claude-sandbox.json"
+}
+
+function Read-InstanceConfig([string]$InstanceName) {
+    $config = @{}
+    $ConfigFile = Get-ConfigFile $InstanceName
     if (Test-Path $ConfigFile) {
-        $config = Get-Content $ConfigFile -Raw | ConvertFrom-Json -AsHashtable
-        if ($config -and $config.ContainsKey("port")) {
-            return [int]$config["port"]
+        $parsed = Get-Content $ConfigFile -Raw | ConvertFrom-Json
+        if ($parsed) {
+            foreach ($prop in $parsed.PSObject.Properties) { $config[$prop.Name] = $prop.Value }
         }
     }
+    return $config
+}
+
+function Write-InstanceConfig([string]$InstanceName, [hashtable]$Config) {
+    # -Depth: the mount entries are nested objects and would otherwise serialize as type names
+    $Config | ConvertTo-Json -Depth 5 | Set-Content (Get-ConfigFile $InstanceName)
+}
+
+function Get-SshPort([string]$InstanceName) {
+    if ($SshPort -ne 0) { return $SshPort }
+    $config = Read-InstanceConfig $InstanceName
+    if ($config.ContainsKey("port")) {
+        return [int]$config["port"]
+    }
     return 0
+}
+
+function Get-InstanceMounts([string]$InstanceName) {
+    $config = Read-InstanceConfig $InstanceName
+    $mounts = @()
+    if ($config.ContainsKey("mounts") -and $config["mounts"]) {
+        $mounts = @($config["mounts"] | ForEach-Object {
+            [pscustomobject]@{ source = $_.source; target = $_.target; readOnly = [bool]$_.readOnly }
+        })
+    }
+    # Leading comma: an empty array would otherwise unroll to $null on return
+    return ,$mounts
+}
+
+function ConvertTo-Mount([string]$Spec) {
+    $s = $Spec.Trim()
+    $readOnly = $false
+
+    if ($s -match '^(.+):(ro|rw)$') {
+        $readOnly = ($Matches[2] -eq 'ro')
+        $s = $Matches[1]
+    }
+
+    # Match a drive-letter source first, so C:/dev/x:/x splits at the right colon
+    if ($s -notmatch '^([A-Za-z]:[\\/].*?):(/.*)$' -and $s -notmatch '^(.+?):(/.*)$') {
+        Write-Error "Invalid mount '$Spec'. Expected <host-path>:<container-path>[:ro]"
+        exit 1
+    }
+
+    $source = $Matches[1]
+    $target = $Matches[2].TrimEnd('/')
+
+    if (-not (Test-Path $source)) {
+        Write-Error "Mount source does not exist: $source"
+        exit 1
+    }
+
+    if ($target -notmatch '^/.') {
+        Write-Error "Invalid mount '$Spec'. The container path must be absolute and not '/'"
+        exit 1
+    }
+
+    if ($target -in $ReservedMountTargets) {
+        Write-Error "Cannot mount over $target - it is used by the sandbox itself"
+        exit 1
+    }
+
+    [pscustomobject]@{
+        source   = (Resolve-Path $source).Path.TrimEnd('\', '/')
+        target   = $target
+        readOnly = $readOnly
+    }
+}
+
+function New-WorkspaceMount {
+    if (-not (Test-Path $WorkDir)) {
+        Write-Error "Workspace directory does not exist: $WorkDir"
+        exit 1
+    }
+    [pscustomobject]@{
+        source   = (Resolve-Path $WorkDir).Path.TrimEnd('\', '/')
+        target   = "/workspace"
+        readOnly = $false
+    }
+}
+
+function Update-InstanceMounts([string]$InstanceName) {
+    $config = Read-InstanceConfig $InstanceName
+    $mounts = Get-InstanceMounts $InstanceName
+    $dirty = $false
+
+    # First run for this instance: -WorkDir becomes an ordinary /workspace mount.
+    # Seeding does not set MountsChanged - it must not recreate a running container.
+    if (-not $config.ContainsKey("mounts")) {
+        $mounts = @(New-WorkspaceMount)
+        $dirty = $true
+    }
+
+    foreach ($spec in $RemoveMount) {
+        $target = "/" + $spec.Trim().Trim('/')
+        $kept = @($mounts | Where-Object { $_.target -ne $target })
+        if ($kept.Count -eq $mounts.Count) {
+            Write-Host "No mount at $target"
+            continue
+        }
+        $mounts = $kept
+        $script:MountsChanged = $true
+        $dirty = $true
+        Write-Host "Removed mount: $target"
+    }
+
+    foreach ($spec in $Mount) {
+        $mount = ConvertTo-Mount $spec
+        $existing = @($mounts | Where-Object { $_.target -eq $mount.target })
+        if ($existing.Count -eq 1 -and $existing[0].source -eq $mount.source -and $existing[0].readOnly -eq $mount.readOnly) {
+            continue
+        }
+        $mounts = @($mounts | Where-Object { $_.target -ne $mount.target }) + $mount
+        $script:MountsChanged = $true
+        $dirty = $true
+        $mode = if ($mount.readOnly) { " (read-only)" } else { "" }
+        Write-Host "Mounting $($mount.source) -> $($mount.target)$mode"
+    }
+
+    if ($dirty) {
+        $config["mounts"] = @($mounts)
+        Write-InstanceConfig $InstanceName $config
+    }
+
+    return Write-MountsOverride $mounts
+}
+
+function Write-MountsOverride([object[]]$Mounts) {
+    $OverrideFile = Join-Path $env:CLAUDE_STATE_DIR "mounts.compose.yml"
+
+    if (-not $Mounts -or $Mounts.Count -eq 0) {
+        if (Test-Path $OverrideFile) { Remove-Item $OverrideFile -Force }
+        return $null
+    }
+
+    $lines = @("services:", "  claude:", "    volumes:")
+    foreach ($mount in $Mounts) {
+        if (-not (Test-Path $mount.source)) {
+            Write-Host "WARNING: mount source no longer exists: $($mount.source)" -ForegroundColor Yellow
+        }
+        # Long syntax: no colon-splitting to get wrong, and Docker won't invent a missing source
+        $lines += "      - type: bind"
+        $lines += "        source: $($mount.source.Replace('\', '/') | ConvertTo-Json)"
+        $lines += "        target: $($mount.target | ConvertTo-Json)"
+        if ($mount.readOnly) { $lines += "        read_only: true" }
+    }
+
+    # Compose (Go YAML) chokes on a BOM, which Windows PowerShell's -Encoding UTF8 would write
+    [System.IO.File]::WriteAllText($OverrideFile, ($lines -join "`n") + "`n", (New-Object System.Text.UTF8Encoding($false)))
+    return $OverrideFile
+}
+
+function Show-Mounts([string]$InstanceName) {
+    $mounts = Get-InstanceMounts $InstanceName
+
+    Write-Host ""
+    Write-Host "[$InstanceName] mounts:"
+    if ($mounts.Count -eq 0) {
+        Write-Host "  (none)"
+    } else {
+        foreach ($mount in $mounts) {
+            $mode = if ($mount.readOnly) { " (read-only)" } else { "" }
+            Write-Host "  $($mount.source) -> $($mount.target)$mode"
+        }
+    }
+    Write-Host ""
 }
 
 function Resolve-Environment {
@@ -401,7 +604,14 @@ function Invoke-Start {
     $ctx = Get-ComposeContext
 
     if (Test-SandboxRunning $ctx.ComposeArgs) {
-        Show-ConnectionInfo $ctx.InstanceName $ctx.Port
+        if (-not $MountsChanged) {
+            Show-ConnectionInfo $ctx.InstanceName $ctx.Port
+            return
+        }
+        # Mounts are fixed at container creation, so compose has to replace it
+        Write-Host ""
+        Write-Host "Recreating the sandbox container to apply the mount change (tmux sessions are lost)..."
+        Invoke-SandboxUp $ctx
         return
     }
 
@@ -447,6 +657,12 @@ function Get-ComposeContext {
 
     $Port = Initialize-ComposeEnvironment $InstanceName
 
+    # Applies -Mount/-RemoveMount and regenerates the override from the persisted set
+    $MountsFile = Update-InstanceMounts $InstanceName
+    if ($MountsFile) {
+        $ComposeArgs += @("-f", $MountsFile)
+    }
+
     @{ InstanceName = $InstanceName; Port = $Port; ComposeArgs = $ComposeArgs }
 }
 
@@ -475,20 +691,14 @@ function Initialize-ComposeEnvironment([string]$InstanceName) {
     if ($Port -eq 0) {
         $Port = Find-AvailablePort
     }
-    $ConfigFile = Join-Path $env:CLAUDE_STATE_DIR ".claude-sandbox.json"
-    $config = @{}
-    if (Test-Path $ConfigFile) {
-        $parsed = Get-Content $ConfigFile -Raw | ConvertFrom-Json -AsHashtable
-        if ($parsed) { $config = $parsed }
-    }
+    $config = Read-InstanceConfig $InstanceName
     $config["port"] = $Port
-    $config | ConvertTo-Json | Set-Content $ConfigFile
+    Write-InstanceConfig $InstanceName $config
 
     $env:COMPOSE_PROJECT_NAME = "claude-$InstanceName"
     $env:SANDBOX_ROOT = $PSScriptRoot
     $env:SANDBOX_ENV = $Environment
     $env:SANDBOX_WORKSPACE = (Split-Path $WorkDir -Leaf)
-    $env:DEV_DIR = $WorkDir
     $env:HOME = $env:USERPROFILE
     $env:CLAUDE_SSH_PORT = $Port
 
@@ -567,7 +777,18 @@ function Show-ConnectionInfo([string]$InstanceName, [int]$Port) {
     if (-not $PickerPort) { $PickerPort = 22000 }
 
     Write-Host ""
-    Write-Host "[$InstanceName] workspace: $WorkDir ($Environment)"
+    Write-Host "[$InstanceName] ($Environment)"
+
+    $mounts = Get-InstanceMounts $InstanceName
+    if ($mounts.Count -eq 0) {
+        Write-Host "  mount: (none)"
+    } else {
+        foreach ($mount in $mounts) {
+            $mode = if ($mount.readOnly) { " (read-only)" } else { "" }
+            Write-Host "  mount: $($mount.source) -> $($mount.target)$mode"
+        }
+    }
+
     Write-Host ""
     Write-Host "  Connect directly to the sandbox:"
     Write-Host "      ssh -p $Port claude@127.0.0.1"

@@ -24,6 +24,14 @@ ACTION=""
 SANDBOX_DEV=false
 NO_CACHE=false
 ALLOW_DOMAINS=()
+MOUNTS=()
+REMOVE_MOUNTS=()
+MOUNTS_CHANGED=false
+MOUNTS_FILE=""
+
+# Container paths the sandbox itself mounts; --mount must not shadow them.
+# /workspace is deliberately absent - it is an ordinary mount, seeded from --workdir.
+RESERVED_MOUNT_TARGETS="/home/claude /home/claude/.claude /home/claude/.claude.json /host-plugins /host-ssh-keys /host-ssh-keys/authorized_keys /etc/ssh/keys /opt/sandbox /init.sh /entrypoint.sh"
 
 # --- Argument parsing ---
 
@@ -41,6 +49,9 @@ while [ $# -gt 0 ]; do
             shift 2
             ;;
         --list-domains) ACTION="list-domains"; shift ;;
+        --mount)         MOUNTS+=("$2"); shift 2 ;;
+        --remove-mount)  REMOVE_MOUNTS+=("$2"); shift 2 ;;
+        --list-mounts)   ACTION="list-mounts"; shift ;;
         --picker)      ACTION="picker"; shift ;;
         --copy-ssh-keys) ACTION="copy-ssh-keys"; shift ;;
         --sandbox-dev) SANDBOX_DEV=true; shift ;;
@@ -107,6 +118,157 @@ get_ssh_port() {
     echo 0
 }
 
+instance_config_file() {
+    echo "$SANDBOX_DIR/$1/.claude-sandbox.json"
+}
+
+# Splits <host-path>:<container-path>[:ro] into MOUNT_SOURCE/MOUNT_TARGET/MOUNT_RO
+parse_mount() {
+    local spec="$1"
+    local s="$spec"
+
+    MOUNT_RO=false
+    if [[ "$s" =~ ^(.+):(ro|rw)$ ]]; then
+        [ "${BASH_REMATCH[2]}" = "ro" ] && MOUNT_RO=true
+        s="${BASH_REMATCH[1]}"
+    fi
+
+    if [[ ! "$s" =~ ^(.+):(/.*)$ ]]; then
+        echo "Invalid mount '$spec'. Expected <host-path>:<container-path>[:ro]" >&2
+        return 1
+    fi
+
+    local src="${BASH_REMATCH[1]}"
+    local tgt="${BASH_REMATCH[2]}"
+    while [ "${tgt%/}" != "$tgt" ]; do tgt="${tgt%/}"; done
+
+    if [ ! -e "$src" ]; then
+        echo "Mount source does not exist: $src" >&2
+        return 1
+    fi
+
+    if [ -z "$tgt" ]; then
+        echo "Invalid mount '$spec'. The container path must be absolute and not '/'" >&2
+        return 1
+    fi
+
+    local reserved
+    for reserved in $RESERVED_MOUNT_TARGETS; do
+        if [ "$tgt" = "$reserved" ]; then
+            echo "Cannot mount over $tgt - it is used by the sandbox itself" >&2
+            return 1
+        fi
+    done
+
+    MOUNT_SOURCE="$(realpath "$src")"
+    MOUNT_TARGET="$tgt"
+}
+
+update_instance_mounts() {
+    local instance_name="$1"
+    local config
+    config="$(instance_config_file "$instance_name")"
+    [ -f "$config" ] || echo '{}' > "$config"
+
+    # First run for this instance: --workdir becomes an ordinary /workspace mount.
+    # Seeding does not set MOUNTS_CHANGED - it must not recreate a running container.
+    if [ "$(jq 'has("mounts")' "$config")" = "false" ]; then
+        if [ ! -d "$WORKDIR" ]; then
+            echo "Workspace directory does not exist: $WORKDIR" >&2
+            exit 1
+        fi
+        jq --arg s "$(realpath "$WORKDIR")" \
+            '.mounts = [{source: $s, target: "/workspace", readOnly: false}]' "$config" > "$config.tmp"
+        mv "$config.tmp" "$config"
+    fi
+
+    local spec
+    if [ ${#REMOVE_MOUNTS[@]} -gt 0 ]; then
+        for spec in "${REMOVE_MOUNTS[@]}"; do
+            local tgt="/${spec#/}"
+            while [ "${tgt%/}" != "$tgt" ]; do tgt="${tgt%/}"; done
+            local before after
+            before="$(jq '(.mounts // []) | length' "$config")"
+            jq --arg t "$tgt" '.mounts = ((.mounts // []) | map(select(.target != $t)))' "$config" > "$config.tmp"
+            mv "$config.tmp" "$config"
+            after="$(jq '(.mounts // []) | length' "$config")"
+            if [ "$before" = "$after" ]; then
+                echo "No mount at $tgt"
+            else
+                echo "Removed mount: $tgt"
+                MOUNTS_CHANGED=true
+            fi
+        done
+    fi
+
+    if [ ${#MOUNTS[@]} -gt 0 ]; then
+        for spec in "${MOUNTS[@]}"; do
+            parse_mount "$spec" || exit 1
+            local matched
+            matched="$(jq --arg s "$MOUNT_SOURCE" --arg t "$MOUNT_TARGET" --argjson ro "$MOUNT_RO" \
+                '(.mounts // []) | map(select(.source == $s and .target == $t and .readOnly == $ro)) | length' "$config")"
+            if [ "$matched" != "0" ]; then
+                continue
+            fi
+            jq --arg s "$MOUNT_SOURCE" --arg t "$MOUNT_TARGET" --argjson ro "$MOUNT_RO" \
+                '.mounts = ((.mounts // []) | map(select(.target != $t)) + [{source: $s, target: $t, readOnly: $ro}])' \
+                "$config" > "$config.tmp"
+            mv "$config.tmp" "$config"
+            MOUNTS_CHANGED=true
+            if [ "$MOUNT_RO" = true ]; then
+                echo "Mounting $MOUNT_SOURCE -> $MOUNT_TARGET (read-only)"
+            else
+                echo "Mounting $MOUNT_SOURCE -> $MOUNT_TARGET"
+            fi
+        done
+    fi
+
+    write_mounts_override "$instance_name"
+}
+
+write_mounts_override() {
+    local config
+    config="$(instance_config_file "$1")"
+    local file="$CLAUDE_STATE_DIR/mounts.compose.yml"
+
+    if [ "$(jq '(.mounts // []) | length' "$config")" -eq 0 ]; then
+        rm -f "$file"
+        MOUNTS_FILE=""
+        return
+    fi
+
+    local src
+    while IFS= read -r src; do
+        [ -e "$src" ] || yellow "WARNING: mount source no longer exists: $src"
+    done < <(jq -r '(.mounts // [])[] | .source' "$config")
+
+    # Long syntax: no colon-splitting to get wrong, and Docker won't invent a missing source
+    {
+        echo "services:"
+        echo "  claude:"
+        echo "    volumes:"
+        jq -r '(.mounts // [])[] |
+            "      - type: bind\n        source: \(.source | @json)\n        target: \(.target | @json)" +
+            (if .readOnly then "\n        read_only: true" else "" end)' "$config"
+    } > "$file"
+
+    MOUNTS_FILE="$file"
+}
+
+show_mounts() {
+    local config
+    config="$(instance_config_file "$1")"
+
+    echo ""
+    echo "[$1] mounts:"
+    if [ ! -f "$config" ] || [ "$(jq '(.mounts // []) | length' "$config")" -eq 0 ]; then
+        echo "  (none)"
+    else
+        jq -r '(.mounts // [])[] | "  \(.source) -> \(.target)" + (if .readOnly then " (read-only)" else "" end)' "$config"
+    fi
+    echo ""
+}
+
 resolve_environment() {
     local matched=()
     for env_ in "${VALID_ENVIRONMENTS[@]}"; do
@@ -132,7 +294,7 @@ show_usage() {
     echo ""
     echo "Usage:"
     echo "  claude-sandbox [--start] --environment <name> [--workdir <path>]"
-    echo "                 [--ssh-port <port>]"
+    echo "                 [--ssh-port <port>] [--mount <spec>]"
     echo "  claude-sandbox --restart --environment <name> [--workdir <path>]"
     echo "                 [--ssh-port <port>]"
     echo "  claude-sandbox --rebuild [--no-cache] --environment <name> [--workdir <path>]"
@@ -141,6 +303,8 @@ show_usage() {
     echo "  claude-sandbox --update-claude --environment <name>"
     echo "  claude-sandbox --allow-domain <domain>[,<domain>...] --environment <name>"
     echo "  claude-sandbox --list-domains --environment <name>"
+    echo "  claude-sandbox --remove-mount <container-path> --environment <name>"
+    echo "  claude-sandbox --list-mounts --environment <name>"
     echo "  claude-sandbox --picker"
     echo "  claude-sandbox --copy-ssh-keys"
     echo ""
@@ -155,13 +319,17 @@ show_usage() {
     echo "  --update-claude    Update Claude Code in the persistent home volume (no rebuild)"
     echo "  --allow-domain     Allow domains through the gateway now (no rebuild, persists)"
     echo "  --list-domains     List the domains the gateway currently allows"
+    echo "  --list-mounts      List the directories mounted into the sandbox"
     echo "  --picker           Open the native sandbox picker (interactive menu)"
     echo "  --copy-ssh-keys    Populate ~/.claude-sandbox/authorized_keys from ~/.ssh"
     echo ""
     echo "Options:"
     echo "  --environment  Runtime environment (inferred if only one exists for directory)"
-    echo "  --workdir      Workspace directory (default: current directory)"
+    echo "  --workdir      Workspace directory, mounted at /workspace on first launch"
+    echo "                 (default: current directory)"
     echo "  --ssh-port     SSH port (default: auto-assigned)"
+    echo "  --mount        Directory to mount: <host-path>:<container-path>[:ro] (repeatable)"
+    echo "  --remove-mount Drop a mount by its container path, /workspace included (repeatable)"
     echo "  --sandbox-dev  Bind-mount runtime scripts for live iteration"
     echo ""
 }
@@ -344,7 +512,6 @@ init_compose_env() {
     export SANDBOX_ROOT="$SCRIPT_DIR"
     export SANDBOX_ENV="$ENVIRONMENT"
     export SANDBOX_WORKSPACE="$(basename "$WORKDIR")"
-    export DEV_DIR="$WORKDIR"
     export HOME="$HOME"
     export CLAUDE_SSH_PORT="$port"
 
@@ -362,12 +529,18 @@ init_compose_env() {
     fi
 
     ALLOCATED_PORT="$port"
+
+    # Applies --mount/--remove-mount and regenerates the override from the persisted set
+    update_instance_mounts "$instance_name"
 }
 
 get_compose_args() {
     local args=("-f" "$SCRIPT_DIR/docker-compose.yml" "-f" "$SCRIPT_DIR/environments/$ENVIRONMENT/compose.yml")
     if [ "$SANDBOX_DEV" = true ]; then
         args+=("-f" "$SCRIPT_DIR/dev.compose.yml")
+    fi
+    if [ -n "$MOUNTS_FILE" ]; then
+        args+=("-f" "$MOUNTS_FILE")
     fi
     echo "${args[@]}"
 }
@@ -429,7 +602,16 @@ show_connection_info() {
     local picker_port="${PICKER_SSH_PORT:-22000}"
 
     echo ""
-    echo "[$instance_name] workspace: $WORKDIR ($ENVIRONMENT)"
+    echo "[$instance_name] ($ENVIRONMENT)"
+
+    local config
+    config="$(instance_config_file "$instance_name")"
+    if [ ! -f "$config" ] || [ "$(jq '(.mounts // []) | length' "$config")" -eq 0 ]; then
+        echo "  mount: (none)"
+    else
+        jq -r '(.mounts // [])[] | "  mount: \(.source) -> \(.target)" + (if .readOnly then " (read-only)" else "" end)' "$config"
+    fi
+
     echo ""
     echo "  Connect directly to the sandbox:"
     echo "      ssh -p $port claude@127.0.0.1"
@@ -466,9 +648,22 @@ show_ssh_warnings() {
 # --- Validation ---
 
 # Check exclusive flags
-if [ "$SANDBOX_DEV" = true ] && [[ "$ACTION" =~ ^(connect|copy-ssh-keys|update-claude|allow-domain|list-domains)$ ]]; then
+if [ "$SANDBOX_DEV" = true ] && [[ "$ACTION" =~ ^(connect|copy-ssh-keys|update-claude|allow-domain|list-domains|list-mounts)$ ]]; then
     echo "--sandbox-dev can only be used with --start, --rebuild, --restart, or --picker" >&2
     exit 1
+fi
+
+if { [ ${#MOUNTS[@]} -gt 0 ] || [ ${#REMOVE_MOUNTS[@]} -gt 0 ]; } &&
+   [[ "$ACTION" =~ ^(connect|picker|copy-ssh-keys|update-claude|allow-domain|list-domains|list-mounts)$ ]]; then
+    echo "--mount/--remove-mount can only be used with --start, --rebuild, or --restart" >&2
+    exit 1
+fi
+
+# Reject bad specs before any state directory or port is claimed
+if [ ${#MOUNTS[@]} -gt 0 ]; then
+    for spec in "${MOUNTS[@]}"; do
+        parse_mount "$spec" || exit 1
+    done
 fi
 
 if [ "$NO_CACHE" = true ] && [ "$ACTION" != "rebuild" ]; then
@@ -530,6 +725,9 @@ case "$ACTION" in
     list-domains)
         do_gateway_domains --list
         ;;
+    list-mounts)
+        show_mounts "$instance_name"
+        ;;
     restart)
         init_compose_env "$instance_name"
         read -ra compose_args <<< "$(get_compose_args)"
@@ -552,7 +750,14 @@ case "$ACTION" in
         init_compose_env "$instance_name"
         read -ra compose_args <<< "$(get_compose_args)"
         if test_sandbox_running "${compose_args[@]}"; then
-            show_connection_info "$instance_name" "$ALLOCATED_PORT"
+            if [ "$MOUNTS_CHANGED" = true ]; then
+                # Mounts are fixed at container creation, so compose has to replace it
+                echo ""
+                echo "Recreating the sandbox container to apply the mount change (tmux sessions are lost)..."
+                sandbox_up "$ALLOCATED_PORT" "$instance_name"
+            else
+                show_connection_info "$instance_name" "$ALLOCATED_PORT"
+            fi
         else
             sandbox_build
             sandbox_up "$ALLOCATED_PORT" "$instance_name"
