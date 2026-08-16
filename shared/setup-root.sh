@@ -58,4 +58,7 @@ if [ -n "$existing_user" ] && [ "$existing_user" != "claude" ]; then
 elif [ -z "$existing_user" ]; then
     useradd -m -u 1000 -s /bin/bash claude
 fi
+# Ubuntu's stock uid-1000 user is in sudo/adm, and the rename carries that over —
+# drop every supplementary group so the only grant is the explicit sshd one above.
+usermod -G "" claude
 passwd -l claude
