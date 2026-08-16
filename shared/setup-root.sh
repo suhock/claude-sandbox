@@ -2,7 +2,10 @@
 set -euo pipefail
 
 # --- Packages ---
+# apt-utils is only here to keep debconf quiet during the build; without it every
+# apt-get install logs "delaying package configuration".
 apt-get update && apt-get install -y \
+    apt-utils \
     curl ca-certificates gnupg bash iproute2 libcap2-bin \
     openssh-server tmux sudo
 

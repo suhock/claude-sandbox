@@ -1,6 +1,10 @@
 ARG BASE_IMAGE=ubuntu:24.04
 FROM ${BASE_IMAGE}
 
+# ARG, not ENV: apt runs unattended during the build but must stay interactive
+# for anyone running apt inside the finished container.
+ARG DEBIAN_FRONTEND=noninteractive
+
 # Shared setup
 COPY shared/setup-root.sh /tmp/setup-root.sh
 RUN bash /tmp/setup-root.sh
