@@ -196,10 +196,24 @@ function Get-InstanceName([string]$Env) {
     "$slug-$Env-$hash"
 }
 
+function Get-ReservedPorts {
+    if (-not (Test-Path $SandboxDir)) { return @() }
+    Get-ChildItem $SandboxDir -Directory | ForEach-Object {
+        $cfg = Join-Path $_.FullName ".claude-sandbox.json"
+        if (Test-Path $cfg) {
+            $parsed = Get-Content $cfg -Raw | ConvertFrom-Json
+            if ($parsed -and $parsed.port) { [int]$parsed.port }
+        }
+    }
+}
+
 function Find-AvailablePort {
     $UsedPorts = @(netstat -an | Select-String 'LISTENING' | ForEach-Object {
         if ($_ -match ':(\d+)\s') { [int]$Matches[1] }
     })
+    # A stopped sandbox owns its port without listening on it, so honour every
+    # port already persisted in the state dirs too.
+    $UsedPorts += @(Get-ReservedPorts)
     for ($p = 22001; $p -le 22999; $p++) {
         if ($p -notin $UsedPorts) { return $p }
     }

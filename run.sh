@@ -93,9 +93,21 @@ get_instance_name() {
     echo "${slug}-${env_name}-${hash}"
 }
 
+reserved_ports() {
+    [ -d "$SANDBOX_DIR" ] || return 0
+    for cfg in "$SANDBOX_DIR"/*/.claude-sandbox.json; do
+        [ -f "$cfg" ] && jq -r '.port // empty' "$cfg" 2>/dev/null
+    done
+    return 0
+}
+
 find_available_port() {
     local used
     used="$(ss -tlnH 2>/dev/null | awk '{print $4}' | grep -oE '[0-9]+$')"
+    # A stopped sandbox owns its port without listening on it, so honour every
+    # port already persisted in the state dirs too.
+    used="$used
+$(reserved_ports)"
     for p in $(seq 22001 22999); do
         if ! echo "$used" | grep -qx "$p"; then
             echo "$p"
