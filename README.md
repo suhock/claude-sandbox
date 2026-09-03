@@ -350,6 +350,8 @@ No additional configuration is needed -- any plugins you have installed on the h
 
 ## Environments
 
+Every environment builds on the same shared base: git (from the git-core PPA), Node.js 22, tmux, sshd, Claude Code, and the `vim` and `nvim` editors. Ubuntu noble packages neovim 0.9.5; a newer one would mean adding `ppa:neovim-ppa/stable` alongside the git PPA.
+
 ### .NET 10.0
 
 ```powershell

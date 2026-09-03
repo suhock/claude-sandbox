@@ -7,7 +7,8 @@ set -euo pipefail
 apt-get update && apt-get install -y \
     apt-utils \
     curl ca-certificates gnupg bash iproute2 libcap2-bin \
-    openssh-server tmux sudo
+    openssh-server tmux sudo \
+    vim neovim
 
 # --- git from the git-core PPA ---
 # Ubuntu ships 2.43 and Debian has no git in backports at any suite, so the PPA
