@@ -697,6 +697,13 @@ function Initialize-ComposeEnvironment([string]$InstanceName) {
         New-Item -ItemType Directory -Force -Path $ClaudeDir | Out-Null
     }
 
+    # Seed the sandbox's Claude Code settings. Transcripts are pruned after
+    # cleanupPeriodDays (default 30); keep roughly ten years instead.
+    $SettingsFile = Join-Path $ClaudeDir "settings.json"
+    if (-not (Test-Path $SettingsFile)) {
+        Set-Content -Path $SettingsFile -Value '{ "cleanupPeriodDays": 3650 }'
+    }
+
     # Per-instance gateway allowlist; must exist so Docker mounts a file, not a directory
     $DomainsFile = Join-Path $env:CLAUDE_STATE_DIR "allowed-domains.conf"
     if (Test-Path $DomainsFile -PathType Container) {

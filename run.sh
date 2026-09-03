@@ -503,6 +503,13 @@ init_compose_env() {
     export CLAUDE_STATE_DIR="$SANDBOX_DIR/$instance_name"
     mkdir -p "$CLAUDE_STATE_DIR/.claude"
 
+    # Seed the sandbox's Claude Code settings. Transcripts are pruned after
+    # cleanupPeriodDays (default 30); keep roughly ten years instead.
+    local settings_file="$CLAUDE_STATE_DIR/.claude/settings.json"
+    if [ ! -f "$settings_file" ]; then
+        echo '{ "cleanupPeriodDays": 3650 }' > "$settings_file"
+    fi
+
     # Per-instance gateway allowlist; must exist so Docker mounts a file, not a directory
     local domains_file="$CLAUDE_STATE_DIR/allowed-domains.conf"
     if [ -d "$domains_file" ]; then

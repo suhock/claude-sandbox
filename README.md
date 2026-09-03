@@ -308,6 +308,16 @@ docker compose -p <instance-name> down
 Remove-Item -Recurse ~\.claude-sandbox\<instance-name>
 ```
 
+### Chat history retention
+
+Claude Code prunes its own session transcripts once they are older than `cleanupPeriodDays`, which defaults to **30**. Inside a sandbox those transcripts live in `~\.claude-sandbox\<instance-name>\.claude\projects\` -- the host side of the container's `~/.claude` -- and that is their only copy, so a new instance is seeded with a `settings.json` that widens the window to roughly ten years:
+
+```json
+{ "cleanupPeriodDays": 3650 }
+```
+
+The seed is written only when the file is missing, so it is a starting point rather than a policy: edit `~\.claude-sandbox\<instance-name>\.claude\settings.json` to change the retention window (or any other Claude Code setting) and your version survives `-Restart` and `-Rebuild`. Instances that already have a `settings.json` are left untouched; ones that never got one pick it up on their next launch.
+
 ### Persistent home & updating Claude
 
 Each instance gets a **persistent home volume** (`claude-<instance-name>_claude-home`) mounted at `/home/claude`. It is seeded from the image on first launch and then survives `-Restart` and `-Rebuild`, so the Claude Code install (`~/.local`), env tooling, caches (`~/.cache`, `~/.npm`, `~/.composer`), shell history, and anything you leave in your home directory all persist. (Your `~/.claude`, `~/.claude.json`, and the workspace are host-mounted on top of the volume, exactly as before.)
