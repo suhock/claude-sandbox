@@ -87,7 +87,18 @@ SCRIPT
 chmod 755 /usr/local/bin/use-php
 
 # --- Composer (uses whichever PHP is selected via `php` on PATH) ---
-curl -sS https://getcomposer.org/installer | php -- --install-dir=/usr/local/bin --filename=composer
+# Wrapped like phpactor/phpstan below so the cache settings reach every
+# invocation: Claude Code's shells are neither login nor interactive, so an rc
+# file would not be read. The host cache is bind-mounted read-only, and composer
+# reads a cache it cannot write only with cache-read-only set.
+curl -sS https://getcomposer.org/installer | php -- --install-dir=/usr/local/lib --filename=composer.phar
+cat > /usr/local/bin/composer << 'SCRIPT'
+#!/bin/sh
+export COMPOSER_CACHE_DIR="${COMPOSER_CACHE_DIR:-/opt/composer-cache}"
+export COMPOSER_CACHE_READ_ONLY="${COMPOSER_CACHE_READ_ONLY:-1}"
+exec php /usr/local/lib/composer.phar "$@"
+SCRIPT
+chmod 755 /usr/local/bin/composer
 
 # --- Phpactor (language server) + PHPStan (diagnostics) ---
 # Both are PHP programs. Unlike the user's own code, the tooling must NOT follow

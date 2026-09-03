@@ -7,4 +7,7 @@ services:
         BASE_IMAGE: ubuntu:24.04
         ENV_NAME: php
     volumes:
-      - ${HOME:-/dev/null}/.composer/cache:/home/claude/.composer/cache
+      # Host Composer cache (%LOCALAPPDATA%\Composer), read-only: dist zips
+      # already fetched on the host install without api.github.com, which stays
+      # off the allowlist. Read-only needs COMPOSER_CACHE_READ_ONLY (setup-root.sh).
+      - ${HOME:-/dev/null}/AppData/Local/Composer:/opt/composer-cache:ro
