@@ -233,6 +233,7 @@ The **sandbox picker** presents an interactive menu listing all running and stop
 
 - Entries are clickable: rows highlight under the pointer, and a click connects (or `Q` quits). The number keys do the same, and are the fallback in terminals that don't report mouse input.
 - Locally, open it directly with `claude-sandbox -Picker` — this runs the picker natively on the host (no SSH, no container round-trip).
+- It is a full-screen TUI, so it needs a terminal. Over SSH, ask for one with `-t` (`ssh -t <host> claude-sandbox -Picker`) or log in and run it there — a plain `ssh <host> claude-sandbox -Picker` gets pipes instead of a console and exits with an error.
 - A container-based picker is also started automatically alongside any sandbox and listens on port 22000. This is the entry point for remote access, where you only need to remember one port.
 
 ### Remote access

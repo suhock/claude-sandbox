@@ -4,6 +4,13 @@
 Set-StrictMode -Version Latest
 $ErrorActionPreference = "Stop"
 
+# A TUI needs a real console — with stdin/stdout redirected every [Console] call
+# below throws "The handle is invalid.", starting with TreatControlCAsInput.
+if ([Console]::IsInputRedirected -or [Console]::IsOutputRedirected) {
+    Write-Error "The picker needs an interactive terminal. Over SSH, request a TTY: ssh -t <host> claude-sandbox -Picker"
+    exit 1
+}
+
 # Force legacy native-arg passing so \"-escaping in docker format strings works
 # the same way on PowerShell 5.1 and PowerShell 7.3+ (7.3+ would otherwise use
 # Standard/Windows mode and treat the backslashes as literal). Harmless no-op on 5.1.

@@ -4,6 +4,13 @@
 export LANG=C.utf8
 [ -f ~/.sandbox_env ] && . ~/.sandbox_env
 
+# A TUI needs a real terminal — without one stty fails and the mouse reports the
+# menu is driven by never arrive. A remote ssh command gets pipes unless -t is passed.
+if [ ! -t 0 ] || [ ! -t 1 ]; then
+    echo "The picker needs an interactive terminal. Over SSH, request a TTY: ssh -t <host> ..." >&2
+    exit 1
+fi
+
 # Target host for sandbox SSH. Inside the picker container this is set to
 # host.docker.internal via ~/.sandbox_env. The bare-host default is an IPv4
 # literal, not "localhost", which resolves to ::1 first — Docker Desktop's [::]
