@@ -21,8 +21,10 @@ if ! tmux -f "$TMUX_CONF" has-session -t "$SESSION" 2>/dev/null; then
         [ -f /tmp/.plugins-synced ] && printf ' done\n' || printf ' timed out, continuing\n'
     fi
 
-    tmux -f "$TMUX_CONF" new-session -d -s "$SESSION" \
-        -n claude 'claude --dangerously-skip-permissions' \; \
+    IFS=$'\t' read -r name start_dir < <(/opt/sandbox/launcher.sh first)
+
+    tmux -f "$TMUX_CONF" new-session -d -s "$SESSION" -c "$start_dir" \
+        -n "$name" 'claude --dangerously-skip-permissions' \; \
         set-option status-left " ${workspace} · ${SANDBOX_ENV:-unknown} · "
 fi
 

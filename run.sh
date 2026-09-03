@@ -28,6 +28,11 @@ MOUNTS=()
 REMOVE_MOUNTS=()
 MOUNTS_CHANGED=false
 MOUNTS_FILE=""
+LAUNCHERS=()
+REMOVE_LAUNCHERS=()
+
+# Menu keys handed out to launchers that do not pin one; 'b' is the Bash entry.
+LAUNCHER_KEY_POOL=(1 2 3 4 5 6 7 8 9 a c d e f g h i j k l m n o p q r s t u v w x y z)
 
 # Container paths the sandbox itself mounts; --mount must not shadow them.
 # /workspace is deliberately absent - it is an ordinary mount, seeded from --workdir.
@@ -52,6 +57,9 @@ while [ $# -gt 0 ]; do
         --mount)         MOUNTS+=("$2"); shift 2 ;;
         --remove-mount)  REMOVE_MOUNTS+=("$2"); shift 2 ;;
         --list-mounts)   ACTION="list-mounts"; shift ;;
+        --launcher)        LAUNCHERS+=("$2"); shift 2 ;;
+        --remove-launcher) REMOVE_LAUNCHERS+=("$2"); shift 2 ;;
+        --list-launchers)  ACTION="list-launchers"; shift ;;
         --picker)      ACTION="picker"; shift ;;
         --copy-ssh-keys) ACTION="copy-ssh-keys"; shift ;;
         --sandbox-dev) SANDBOX_DEV=true; shift ;;
@@ -287,6 +295,164 @@ show_mounts() {
     echo ""
 }
 
+# Splits <label>=<container-path>[:key=<k>] into LAUNCHER_LABEL/LAUNCHER_CWD/LAUNCHER_KEY
+parse_launcher() {
+    local spec="$1"
+    local s="$spec"
+
+    LAUNCHER_KEY=""
+    if [[ "$s" =~ ^(.*):key=(.)$ ]]; then
+        LAUNCHER_KEY="${BASH_REMATCH[2]}"
+        s="${BASH_REMATCH[1]}"
+    fi
+
+    if [[ ! "$s" =~ ^([^=]+)=(/.*)$ ]]; then
+        echo "Invalid launcher '$spec'. Expected <label>=<container-path>[:key=<k>]" >&2
+        return 1
+    fi
+
+    local label="${BASH_REMATCH[1]}"
+    local cwd="${BASH_REMATCH[2]}"
+    while [ "${#cwd}" -gt 1 ] && [ "${cwd%/}" != "$cwd" ]; do cwd="${cwd%/}"; done
+
+    if [[ -z "$label" || "$label" == *$'\t'* ]]; then
+        echo "Invalid launcher '$spec'. The label must be non-empty and tab-free" >&2
+        return 1
+    fi
+
+    if [ "$LAUNCHER_KEY" = "b" ]; then
+        echo "Invalid launcher '$spec'. The key 'b' is reserved for the Bash entry" >&2
+        return 1
+    fi
+
+    LAUNCHER_LABEL="$label"
+    LAUNCHER_CWD="$cwd"
+}
+
+# The list the sandbox actually gets, as key<TAB>label<TAB>cwd: the explicit one
+# if set, otherwise one entry per mount, otherwise a bare /workspace entry.
+resolve_launchers() {
+    local config json='{}'
+    config="$(instance_config_file "$1")"
+    # Read-only: --list-launchers must work before the state directory exists
+    if [ -f "$config" ]; then
+        json="$(cat "$config")"
+    fi
+
+    # Fields are tab-separated and never empty: `read` treats a tab as IFS
+    # whitespace, so an empty field would collapse and shift the rest along.
+    # An unassigned key is therefore "-", which launcher.sh reads back as none.
+    jq -r '
+        def deflabel: sub("^.*/"; "") | if . == "" then "Root" else (.[0:1] | ascii_upcase) + .[1:] end;
+        def key: if (. // "") == "" then "-" else . end;
+        (if ((.launchers // []) | length) > 0 then
+            [.launchers[] | {label, cwd, key: (.key | key)}]
+         elif ((.mounts // []) | length) > 0 then
+            [.mounts[] | {label: (.target | deflabel), cwd: .target, key: "-"}]
+         else
+            [{label: "Claude", cwd: "/workspace", key: "-"}]
+         end)[] | [.key, .label, .cwd] | @tsv
+    ' <<< "$json" | assign_launcher_keys
+}
+
+assign_launcher_keys() {
+    local keys=() labels=() cwds=() used=" b " k l c i p
+    while IFS=$'\t' read -r k l c; do
+        keys+=("$k"); labels+=("$l"); cwds+=("$c")
+        if [ "$k" != "-" ]; then used="$used$k "; fi
+    done
+
+    for i in "${!keys[@]}"; do
+        if [ "${keys[$i]}" = "-" ]; then
+            for p in "${LAUNCHER_KEY_POOL[@]}"; do
+                case "$used" in *" $p "*) continue ;; esac
+                keys[$i]="$p"; used="$used$p "; break
+            done
+        fi
+        # Past the pool the entry stays "-": still in the menu, just mouse-only
+        printf '%s\t%s\t%s\n' "${keys[$i]}" "${labels[$i]}" "${cwds[$i]}"
+    done
+}
+
+update_instance_launchers() {
+    local instance_name="$1"
+    local config
+    config="$(instance_config_file "$instance_name")"
+    [ -f "$config" ] || echo '{}' > "$config"
+
+    local explicit
+    explicit="$([ "$(jq '(.launchers // []) | length' "$config")" -gt 0 ] && echo true || echo false)"
+
+    # --remove-launcher against a derived list has to freeze it first, or the
+    # removal would simply be re-derived on the next launch.
+    if [ "$explicit" = false ] && [ ${#REMOVE_LAUNCHERS[@]} -gt 0 ]; then
+        local derived
+        derived="$(resolve_launchers "$instance_name" |
+            jq -Rn '[inputs | split("\t") | {label: .[1], cwd: .[2], key: ""}]')"
+        jq --argjson l "$derived" '.launchers = $l' "$config" > "$config.tmp"
+        mv "$config.tmp" "$config"
+        explicit=true
+    fi
+
+    if [ ${#REMOVE_LAUNCHERS[@]} -gt 0 ]; then
+        local label before after
+        for label in "${REMOVE_LAUNCHERS[@]}"; do
+            before="$(jq '(.launchers // []) | length' "$config")"
+            jq --arg n "$label" '.launchers = ((.launchers // []) | map(select(.label != $n)))' "$config" > "$config.tmp"
+            mv "$config.tmp" "$config"
+            after="$(jq '(.launchers // []) | length' "$config")"
+            if [ "$before" = "$after" ]; then
+                echo "No launcher named $label"
+            else
+                echo "Removed launcher: $label"
+            fi
+        done
+    fi
+
+    # The first --launcher on an instance replaces the derived list outright
+    if [ ${#LAUNCHERS[@]} -gt 0 ]; then
+        if [ "$explicit" = false ]; then
+            jq '.launchers = []' "$config" > "$config.tmp"
+            mv "$config.tmp" "$config"
+        fi
+        local spec
+        for spec in "${LAUNCHERS[@]}"; do
+            parse_launcher "$spec" || exit 1
+            jq --arg n "$LAUNCHER_LABEL" --arg c "$LAUNCHER_CWD" --arg k "$LAUNCHER_KEY" \
+                '.launchers = ((.launchers // []) | map(select(.label != $n)) + [{label: $n, cwd: $c, key: $k}])' \
+                "$config" > "$config.tmp"
+            mv "$config.tmp" "$config"
+            echo "Launcher: $LAUNCHER_LABEL -> $LAUNCHER_CWD"
+        done
+    fi
+
+    write_launchers_file "$instance_name"
+}
+
+write_launchers_file() {
+    local file="$CLAUDE_STATE_DIR/launchers.conf"
+    if [ -d "$file" ]; then
+        rm -rf "$file"
+    fi
+    # Truncated in place so the container's bind mount keeps tracking it
+    resolve_launchers "$1" > "$file"
+}
+
+show_launchers() {
+    echo ""
+    echo "[$1] launchers:"
+    local config
+    config="$(instance_config_file "$1")"
+    if [ ! -f "$config" ] || [ "$(jq '(.launchers // []) | length' "$config")" -eq 0 ]; then
+        echo "  (derived from the mount list)"
+    fi
+    resolve_launchers "$1" | while IFS=$'\t' read -r k l c; do
+        printf '  %s  %s -> %s\n' "$k" "$l" "$c"
+    done
+    echo "  b  Bash"
+    echo ""
+}
+
 resolve_environment() {
     local matched=()
     for env_ in "${VALID_ENVIRONMENTS[@]}"; do
@@ -323,6 +489,9 @@ show_usage() {
     echo "  claude-sandbox --list-domains --environment <name>"
     echo "  claude-sandbox --remove-mount <container-path> --environment <name>"
     echo "  claude-sandbox --list-mounts --environment <name>"
+    echo "  claude-sandbox --launcher <spec> --environment <name>"
+    echo "  claude-sandbox --remove-launcher <label> --environment <name>"
+    echo "  claude-sandbox --list-launchers --environment <name>"
     echo "  claude-sandbox --picker"
     echo "  claude-sandbox --copy-ssh-keys"
     echo ""
@@ -338,6 +507,7 @@ show_usage() {
     echo "  --allow-domain     Allow domains through the gateway now (no rebuild, persists)"
     echo "  --list-domains     List the domains the gateway currently allows"
     echo "  --list-mounts      List the directories mounted into the sandbox"
+    echo "  --list-launchers   List the tmux status bar launch targets"
     echo "  --picker           Open the native sandbox picker (interactive menu)"
     echo "  --copy-ssh-keys    Populate ~/.claude-sandbox/authorized_keys from ~/.ssh"
     echo ""
@@ -348,6 +518,9 @@ show_usage() {
     echo "  --ssh-port     SSH port (default: auto-assigned)"
     echo "  --mount        Directory to mount: <host-path>:<container-path>[:ro] (repeatable)"
     echo "  --remove-mount Drop a mount by its container path, /workspace included (repeatable)"
+    echo "  --launcher     Status bar launch target: <label>=<container-path>[:key=<k>]"
+    echo "                 (repeatable; defaults to one per mount)"
+    echo "  --remove-launcher Drop a launch target by its label (repeatable)"
     echo "  --sandbox-dev  Bind-mount runtime scripts for live iteration"
     echo ""
 }
@@ -557,6 +730,10 @@ init_compose_env() {
 
     # Applies --mount/--remove-mount and regenerates the override from the persisted set
     update_instance_mounts "$instance_name"
+
+    # Applies --launcher/--remove-launcher and regenerates launchers.conf, which the
+    # container re-reads per click — no recreate needed, unlike a mount change
+    update_instance_launchers "$instance_name"
 }
 
 get_compose_args() {
@@ -637,6 +814,10 @@ show_connection_info() {
         jq -r '(.mounts // [])[] | "  mount: \(.source) -> \(.target)" + (if .readOnly then " (read-only)" else "" end)' "$config"
     fi
 
+    resolve_launchers "$instance_name" | while IFS=$'\t' read -r k l c; do
+        printf '  launch: %s  %s -> %s\n' "$k" "$l" "$c"
+    done
+
     echo ""
     echo "  Connect directly to the sandbox:"
     echo "      ssh -p $port claude@127.0.0.1"
@@ -673,14 +854,20 @@ show_ssh_warnings() {
 # --- Validation ---
 
 # Check exclusive flags
-if [ "$SANDBOX_DEV" = true ] && [[ "$ACTION" =~ ^(connect|copy-ssh-keys|update-claude|allow-domain|list-domains|list-mounts)$ ]]; then
+NON_BUILD_ACTIONS="^(connect|picker|copy-ssh-keys|update-claude|allow-domain|list-domains|list-mounts|list-launchers)$"
+
+if [ "$SANDBOX_DEV" = true ] && [[ "$ACTION" =~ $NON_BUILD_ACTIONS ]] && [ "$ACTION" != "picker" ]; then
     echo "--sandbox-dev can only be used with --start, --rebuild, --restart, or --picker" >&2
     exit 1
 fi
 
-if { [ ${#MOUNTS[@]} -gt 0 ] || [ ${#REMOVE_MOUNTS[@]} -gt 0 ]; } &&
-   [[ "$ACTION" =~ ^(connect|picker|copy-ssh-keys|update-claude|allow-domain|list-domains|list-mounts)$ ]]; then
+if { [ ${#MOUNTS[@]} -gt 0 ] || [ ${#REMOVE_MOUNTS[@]} -gt 0 ]; } && [[ "$ACTION" =~ $NON_BUILD_ACTIONS ]]; then
     echo "--mount/--remove-mount can only be used with --start, --rebuild, or --restart" >&2
+    exit 1
+fi
+
+if { [ ${#LAUNCHERS[@]} -gt 0 ] || [ ${#REMOVE_LAUNCHERS[@]} -gt 0 ]; } && [[ "$ACTION" =~ $NON_BUILD_ACTIONS ]]; then
+    echo "--launcher/--remove-launcher can only be used with --start, --rebuild, or --restart" >&2
     exit 1
 fi
 
@@ -688,6 +875,12 @@ fi
 if [ ${#MOUNTS[@]} -gt 0 ]; then
     for spec in "${MOUNTS[@]}"; do
         parse_mount "$spec" || exit 1
+    done
+fi
+
+if [ ${#LAUNCHERS[@]} -gt 0 ]; then
+    for spec in "${LAUNCHERS[@]}"; do
+        parse_launcher "$spec" || exit 1
     done
 fi
 
@@ -752,6 +945,9 @@ case "$ACTION" in
         ;;
     list-mounts)
         show_mounts "$instance_name"
+        ;;
+    list-launchers)
+        show_launchers "$instance_name"
         ;;
     restart)
         init_compose_env "$instance_name"

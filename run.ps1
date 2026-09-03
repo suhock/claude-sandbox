@@ -16,6 +16,9 @@ param(
     [string[]]$Mount = @(),
     [string[]]$RemoveMount = @(),
     [switch]$ListMounts,
+    [string[]]$Launcher = @(),
+    [string[]]$RemoveLauncher = @(),
+    [switch]$ListLaunchers,
     [switch]$SandboxDev,
     [switch]$NoCache
 )
@@ -43,31 +46,42 @@ $ReservedMountTargets = @(
 # Set when -Mount/-RemoveMount actually changed the set, so a running sandbox is recreated
 $MountsChanged = $false
 
+# Menu keys handed out to launchers that do not pin one. 'b' is the Bash entry.
+$LauncherKeyPool = @('1','2','3','4','5','6','7','8','9') +
+    ([char[]]'acdefghijklmnopqrstuvwxyz' | ForEach-Object { [string]$_ })
+
 # The list of valid values for -Environment
 $ValidEnvironments = Get-ChildItem -Directory (Join-Path $PSScriptRoot "environments") | ForEach-Object { $_.Name }
 
 # --- Functions ---
 
 function Main {
-    $ExclusiveFlags = @(@($Start, $Rebuild, $Restart, $Connect, $Picker, $CopySshKeys, $AddFirewallRule, $UpdateClaude, ($AllowDomain.Count -gt 0), $ListDomains, $ListMounts) | Where-Object { $_ })
-    if ($SandboxDev -and ($Connect -or $CopySshKeys -or $AddFirewallRule -or $UpdateClaude -or $ListDomains -or $ListMounts -or $AllowDomain.Count -gt 0)) {
+    $ExclusiveFlags = @(@($Start, $Rebuild, $Restart, $Connect, $Picker, $CopySshKeys, $AddFirewallRule, $UpdateClaude, ($AllowDomain.Count -gt 0), $ListDomains, $ListMounts, $ListLaunchers) | Where-Object { $_ })
+    $NonBuildAction = ($Connect -or $Picker -or $CopySshKeys -or $AddFirewallRule -or $UpdateClaude -or $ListDomains -or $ListMounts -or $ListLaunchers -or $AllowDomain.Count -gt 0)
+
+    if ($SandboxDev -and $NonBuildAction -and -not $Picker) {
         Write-Error "-SandboxDev can only be used with -Start, -Rebuild, -Restart, or -Picker"
         exit 1
     }
 
     if ($ExclusiveFlags.Count -gt 1) {
-        Write-Error "Only one of -Start, -Rebuild, -Restart, -Connect, -Picker, -CopySshKeys, -AddFirewallRule, -UpdateClaude, -AllowDomain, -ListDomains, -ListMounts can be specified"
+        Write-Error "Only one of -Start, -Rebuild, -Restart, -Connect, -Picker, -CopySshKeys, -AddFirewallRule, -UpdateClaude, -AllowDomain, -ListDomains, -ListMounts, -ListLaunchers can be specified"
         exit 1
     }
 
-    if (($Mount.Count -gt 0 -or $RemoveMount.Count -gt 0) -and
-        ($Connect -or $Picker -or $CopySshKeys -or $AddFirewallRule -or $UpdateClaude -or $ListDomains -or $ListMounts -or $AllowDomain.Count -gt 0)) {
+    if (($Mount.Count -gt 0 -or $RemoveMount.Count -gt 0) -and $NonBuildAction) {
         Write-Error "-Mount/-RemoveMount can only be used with -Start, -Rebuild, or -Restart"
+        exit 1
+    }
+
+    if (($Launcher.Count -gt 0 -or $RemoveLauncher.Count -gt 0) -and $NonBuildAction) {
+        Write-Error "-Launcher/-RemoveLauncher can only be used with -Start, -Rebuild, or -Restart"
         exit 1
     }
 
     # Reject bad specs before any state directory or port is claimed
     foreach ($spec in $Mount) { ConvertTo-Mount $spec | Out-Null }
+    foreach ($spec in $Launcher) { ConvertTo-Launcher $spec | Out-Null }
 
     if ($NoCache -and -not $Rebuild) {
         Write-Error "-NoCache can only be used with -Rebuild"
@@ -121,6 +135,11 @@ function Main {
         return
     }
 
+    if ($ListLaunchers) {
+        Show-Launchers (Get-InstanceName $Environment)
+        return
+    }
+
     if ($Connect) {
         Invoke-Connect
     } elseif ($Restart) {
@@ -147,6 +166,9 @@ function Show-Usage {
     Write-Host "  claude-sandbox -ListDomains [-Environment <name>]"
     Write-Host "  claude-sandbox -RemoveMount <container-path>[,<path>...] [-Environment <name>]"
     Write-Host "  claude-sandbox -ListMounts [-Environment <name>]"
+    Write-Host "  claude-sandbox -Launcher <spec>[,<spec>...] [-Environment <name>]"
+    Write-Host "  claude-sandbox -RemoveLauncher <label>[,<label>...] [-Environment <name>]"
+    Write-Host "  claude-sandbox -ListLaunchers [-Environment <name>]"
     Write-Host "  claude-sandbox -Picker"
     Write-Host "  claude-sandbox -CopySshKeys"
     Write-Host "  claude-sandbox -AddFirewallRule [-Environment <name>]"
@@ -163,6 +185,7 @@ function Show-Usage {
     Write-Host "  -AllowDomain      Allow domains through the gateway now (no rebuild, persists)"
     Write-Host "  -ListDomains      List the domains the gateway currently allows"
     Write-Host "  -ListMounts       List the directories mounted into the sandbox"
+    Write-Host "  -ListLaunchers    List the tmux status bar launch targets"
     Write-Host "  -Picker           Open the native sandbox picker (interactive menu)"
     Write-Host "  -CopySshKeys      Populate ~/.claude-sandbox/authorized_keys from ~/.ssh"
     Write-Host "  -AddFirewallRule  Open the SSH port in Windows Firewall (requests UAC)"
@@ -174,6 +197,9 @@ function Show-Usage {
     Write-Host "  -SshPort      SSH port (default: auto-assigned)"
     Write-Host "  -Mount        Directory to mount: <host-path>:<container-path>[:ro]"
     Write-Host "  -RemoveMount  Drop a mount by its container path (including /workspace)"
+    Write-Host "  -Launcher     Status bar launch target: <label>=<container-path>[:key=<k>]"
+    Write-Host "                (defaults to one per mount)"
+    Write-Host "  -RemoveLauncher  Drop a launch target by its label"
     Write-Host ""
 }
 
@@ -399,6 +425,181 @@ function Show-Mounts([string]$InstanceName) {
             Write-Host "  $($mount.source) -> $($mount.target)$mode"
         }
     }
+    Write-Host ""
+}
+
+function Get-JsonProperty($Object, [string]$Name, $Default) {
+    if ($Object -and ($Object.PSObject.Properties.Name -contains $Name) -and $null -ne $Object.$Name) {
+        return $Object.$Name
+    }
+    return $Default
+}
+
+# "/workspace" -> "Workspace"; used when launchers are derived from the mount list
+function Get-DefaultLauncherLabel([string]$Target) {
+    $leaf = @($Target.TrimEnd('/') -split '/')[-1]
+    if (-not $leaf) { return "Root" }
+    $leaf.Substring(0, 1).ToUpper() + $leaf.Substring(1)
+}
+
+function ConvertTo-Launcher([string]$Spec) {
+    $s = $Spec.Trim()
+    $key = ""
+
+    if ($s -match '^(.*):key=(.)$') {
+        $key = $Matches[2]
+        $s = $Matches[1]
+    }
+
+    if ($s -notmatch '^([^=]+)=(/.*)$') {
+        Write-Error "Invalid launcher '$Spec'. Expected <label>=<container-path>[:key=<k>]"
+        exit 1
+    }
+
+    $label = $Matches[1].Trim()
+    $cwd = $Matches[2]
+    if ($cwd.Length -gt 1) { $cwd = $cwd.TrimEnd('/') }
+
+    if (-not $label -or $label -match "[`t`r`n]") {
+        Write-Error "Invalid launcher '$Spec'. The label must be non-empty and single-line"
+        exit 1
+    }
+
+    if ($key -eq 'b') {
+        Write-Error "Invalid launcher '$Spec'. The key 'b' is reserved for the Bash entry"
+        exit 1
+    }
+
+    [pscustomobject]@{ label = $label; cwd = $cwd; key = $key }
+}
+
+function Get-InstanceLaunchers([string]$InstanceName) {
+    $config = Read-InstanceConfig $InstanceName
+    $launchers = @()
+    if ($config.ContainsKey("launchers") -and $config["launchers"]) {
+        $launchers = @(foreach ($l in @($config["launchers"])) {
+            [pscustomobject]@{
+                label = (Get-JsonProperty $l "label" "Claude")
+                cwd   = (Get-JsonProperty $l "cwd" "/workspace")
+                key   = [string](Get-JsonProperty $l "key" "")
+            }
+        })
+    }
+    return ,$launchers
+}
+
+# The list the sandbox actually gets: the explicit one if set, otherwise one
+# entry per mount, otherwise a bare /workspace entry.
+function Get-ResolvedLaunchers([string]$InstanceName) {
+    $launchers = Get-InstanceLaunchers $InstanceName
+
+    if ($launchers.Count -eq 0) {
+        # Assigned first: Get-InstanceMounts returns its array wrapped, so piping
+        # it straight into ForEach-Object hands over the whole array as one item
+        $mounts = Get-InstanceMounts $InstanceName
+        $launchers = @(foreach ($m in $mounts) {
+            [pscustomobject]@{ label = (Get-DefaultLauncherLabel $m.target); cwd = $m.target; key = "" }
+        })
+    }
+
+    if ($launchers.Count -eq 0) {
+        $launchers = @([pscustomobject]@{ label = "Claude"; cwd = "/workspace"; key = "" })
+    }
+
+    $used = @('b') + @($launchers | Where-Object { $_.key } | ForEach-Object { $_.key })
+    foreach ($l in $launchers) {
+        if ($l.key) { continue }
+        $free = @($LauncherKeyPool | Where-Object { $_ -notin $used })
+        # Past the pool the entry is still in the menu, just mouse-only
+        if ($free.Count -eq 0) { continue }
+        $l.key = $free[0]
+        $used += $free[0]
+    }
+
+    # Not ,-wrapped like Get-InstanceMounts: callers iterate the result directly,
+    # and the wrapper would hand them the whole array as a single item. Safe
+    # because the fallbacks above guarantee at least one entry.
+    return $launchers
+}
+
+function Update-InstanceLaunchers([string]$InstanceName) {
+    $config = Read-InstanceConfig $InstanceName
+    $explicit = $config.ContainsKey("launchers") -and $config["launchers"]
+    $launchers = Get-InstanceLaunchers $InstanceName
+    $dirty = $false
+
+    # -RemoveLauncher against a derived list has to freeze it first, or the
+    # removal would simply be re-derived on the next launch.
+    if (-not $explicit -and $RemoveLauncher.Count -gt 0) {
+        $derived = Get-ResolvedLaunchers $InstanceName
+        $launchers = @(foreach ($l in $derived) {
+            [pscustomobject]@{ label = $l.label; cwd = $l.cwd; key = "" }
+        })
+        $explicit = $true
+        $dirty = $true
+    }
+
+    foreach ($label in $RemoveLauncher) {
+        $kept = @($launchers | Where-Object { $_.label -ne $label.Trim() })
+        if ($kept.Count -eq $launchers.Count) {
+            Write-Host "No launcher named $label"
+            continue
+        }
+        $launchers = $kept
+        $dirty = $true
+        Write-Host "Removed launcher: $label"
+    }
+
+    # The first -Launcher on an instance replaces the derived list outright
+    if ($Launcher.Count -gt 0 -and -not $explicit) {
+        $launchers = @()
+        $dirty = $true
+    }
+
+    foreach ($spec in $Launcher) {
+        $l = ConvertTo-Launcher $spec
+        $launchers = @($launchers | Where-Object { $_.label -ne $l.label }) + $l
+        $dirty = $true
+        Write-Host "Launcher: $($l.label) -> $($l.cwd)"
+    }
+
+    if ($dirty) {
+        $config["launchers"] = @($launchers)
+        Write-InstanceConfig $InstanceName $config
+    }
+
+    Write-LaunchersFile (Get-ResolvedLaunchers $InstanceName)
+}
+
+function Write-LaunchersFile([object[]]$Launchers) {
+    $Path = Join-Path $env:CLAUDE_STATE_DIR "launchers.conf"
+    if (Test-Path $Path -PathType Container) {
+        Remove-Item $Path -Recurse -Force
+    }
+
+    # Fields are tab-separated and never empty: the container reads them with
+    # `read`, which treats a tab as IFS whitespace, so an empty field would
+    # collapse and shift the rest along. An unassigned key is therefore "-".
+    $lines = foreach ($l in $Launchers) {
+        $key = if ($l.key) { $l.key } else { "-" }
+        "$key`t$($l.label)`t$($l.cwd)"
+    }
+    # Truncated in place (same inode) so the container's bind mount keeps tracking
+    # it, and BOM-free because the container splits the first field on a tab.
+    [System.IO.File]::WriteAllText($Path, (($lines -join "`n") + "`n"), (New-Object System.Text.UTF8Encoding($false)))
+}
+
+function Show-Launchers([string]$InstanceName) {
+    Write-Host ""
+    Write-Host "[$InstanceName] launchers:"
+    if ((Get-InstanceLaunchers $InstanceName).Count -eq 0) {
+        Write-Host "  (derived from the mount list)"
+    }
+    foreach ($l in Get-ResolvedLaunchers $InstanceName) {
+        $key = if ($l.key) { $l.key } else { "-" }
+        Write-Host ("  {0}  {1} -> {2}" -f $key, $l.label, $l.cwd)
+    }
+    Write-Host "  b  Bash"
     Write-Host ""
 }
 
@@ -683,6 +884,10 @@ function Get-ComposeContext {
         $ComposeArgs += @("-f", $MountsFile)
     }
 
+    # Applies -Launcher/-RemoveLauncher and regenerates launchers.conf, which the
+    # container re-reads per click — no recreate needed, unlike a mount change
+    Update-InstanceLaunchers $InstanceName
+
     @{ InstanceName = $InstanceName; Port = $Port; ComposeArgs = $ComposeArgs }
 }
 
@@ -814,6 +1019,11 @@ function Show-ConnectionInfo([string]$InstanceName, [int]$Port) {
             $mode = if ($mount.readOnly) { " (read-only)" } else { "" }
             Write-Host "  mount: $($mount.source) -> $($mount.target)$mode"
         }
+    }
+
+    foreach ($l in Get-ResolvedLaunchers $InstanceName) {
+        $key = if ($l.key) { "$($l.key)  " } else { "   " }
+        Write-Host "  launch: $key$($l.label) -> $($l.cwd)"
     }
 
     Write-Host ""

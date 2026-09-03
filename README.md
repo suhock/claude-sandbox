@@ -88,6 +88,9 @@ claude-sandbox -AllowDomain <domain>[,<domain>...] [-Environment <name>]
 claude-sandbox -ListDomains [-Environment <name>]
 claude-sandbox -RemoveMount <container-path>[,<path>...] [-Environment <name>]
 claude-sandbox -ListMounts [-Environment <name>]
+claude-sandbox -Launcher <spec>[,<spec>...] [-Environment <name>]
+claude-sandbox -RemoveLauncher <label>[,<label>...] [-Environment <name>]
+claude-sandbox -ListLaunchers [-Environment <name>]
 claude-sandbox -Picker
 claude-sandbox -CopySshKeys
 claude-sandbox -AddFirewallRule [-Environment <name>]
@@ -106,6 +109,7 @@ claude-sandbox -AddFirewallRule [-Environment <name>]
 | `-AllowDomain`     | Allow domains through the gateway of a running sandbox (see [below](#network-security)) |
 | `-ListDomains`     | Print the domains the running sandbox's gateway currently allows |
 | `-ListMounts`      | Print the directories mounted into this sandbox (see [below](#mounting-directories)) |
+| `-ListLaunchers`   | Print the tmux status bar launch targets (see [below](#launch-targets)) |
 | `-Picker`          | Open the sandbox picker (interactive menu)            |
 | `-CopySshKeys`     | Import SSH keys from `~/.ssh` (see [below](#ssh-authentication)) |
 | `-AddFirewallRule` | Open SSH ports (sandbox + picker) in Windows Firewall (requests elevation) |
@@ -119,6 +123,8 @@ claude-sandbox -AddFirewallRule [-Environment <name>]
 | `-SshPort`      | SSH port on the host (default: auto-assigned, range 22001-22999) |
 | `-Mount`        | Directory to mount: `<host-path>:<container-path>[:ro]` (see [below](#mounting-directories)) |
 | `-RemoveMount`  | Drop a mount by its container path, `/workspace` included |
+| `-Launcher`     | Status bar launch target: `<label>=<container-path>[:key=<k>]` (see [below](#launch-targets)) |
+| `-RemoveLauncher` | Drop a launch target by its label                   |
 
 If you've previously launched a sandbox for a directory and there is only one environment associated with it, you can omit `-Environment` and it will be inferred automatically:
 
@@ -180,6 +186,45 @@ On Linux, `--mount` and `--remove-mount` are repeatable rather than comma-separa
 claude-sandbox --mount /srv/shared-lib:/shared --mount /srv/docs:/reference:ro
 claude-sandbox --list-mounts
 claude-sandbox --remove-mount /reference
+```
+
+### Launch targets
+
+The `c:+Claude` button in the tmux status bar (and `Ctrl-b c`) opens a Claude Code window at one of the sandbox's **launch targets**. By default there is one per mount, labelled after the container path, so a sandbox with `/workspace` and `/docs` mounted offers both:
+
+```powershell
+claude-sandbox -ListLaunchers
+# 1  Workspace -> /workspace
+# 2  Docs -> /docs
+# b  Bash
+```
+
+With a single target the button launches it straight away. With more than one it opens a menu, and each entry gets a shortcut key -- `1`-`9` in order, then unused letters, with `b` reserved for the Bash entry.
+
+Use `-Launcher <label>=<container-path>` to name the targets yourself. The path is a path **inside** the container, so it can be any subdirectory of a mount, and the label is what appears in the menu and becomes the tmux window name:
+
+```powershell
+claude-sandbox -Launcher "Frontend=/workspace/web"
+claude-sandbox -Launcher "API=/workspace/api","Docs=/workspace/docs"
+
+# Pin a shortcut key instead of taking the auto-assigned one
+claude-sandbox -Launcher "Frontend=/workspace/web:key=f"
+
+claude-sandbox -RemoveLauncher Docs
+```
+
+- The **first** `-Launcher` on an instance replaces the mount-derived list, rather than adding to it -- so `-Launcher "API=/workspace/api"` on a fresh sandbox leaves `API` as the only target. Later `-Launcher` calls add to the list, or replace the entry with the same label.
+- Once the list is explicit it stays explicit: adding a mount no longer adds a launch target. `-RemoveLauncher` on a still-derived list freezes it first, so the removal sticks.
+- Launch targets belong to the **instance**, alongside its mounts, and are recorded in `~\.claude-sandbox\<instance-name>\.claude-sandbox.json`. They are written out as `launchers.conf` in the same directory and read by the container on every button press, so unlike a mount change they take effect without recreating anything -- but a session that is already open keeps the windows it has.
+- The first target is also where your login shell and the tmux session's first window start, replacing the previous hardcoded `/workspace`.
+- A target whose directory does not exist in the container falls back to `/home/claude` rather than failing.
+
+On Linux, `--launcher` and `--remove-launcher` are repeatable rather than comma-separated:
+
+```bash
+claude-sandbox --launcher "Frontend=/workspace/web" --launcher "API=/workspace/api:key=a"
+claude-sandbox --list-launchers
+claude-sandbox --remove-launcher API
 ```
 
 ### SSH authentication
@@ -280,14 +325,16 @@ Then connect with `ssh sandbox`.
 
 ### Working with tmux
 
-When you SSH in, you're automatically attached to a tmux session. On first connect, a Claude Code window is created. Windows persist across SSH disconnections, so you can reconnect and pick up where you left off.
+When you SSH in, you're automatically attached to a tmux session. On first connect, a Claude Code window is created at the sandbox's first [launch target](#launch-targets). Windows persist across SSH disconnections, so you can reconnect and pick up where you left off.
 
 **Creating new windows:**
 
 | Method | Claude Code | Bash |
 |--------|------------|------|
 | Keyboard | `Ctrl-b c` | `Ctrl-b b` |
-| Status bar | Click `c:+Claude` | Click `b:+Bash` |
+| Status bar | Click `c:+Claude ▾` | Click `b:+Bash` |
+
+`c:+Claude ▾` opens a Claude Code window at a [launch target](#launch-targets). With one target it launches straight away; with several it opens a menu, where each entry has its own shortcut key (`1`-`9`, then letters, `b` for Bash). The window is named after the target, so several Claude windows stay tellable apart. `b:+Bash` always opens a shell at the first target.
 
 **Switching windows:** Click a window tab in the status bar, or use `Ctrl-b <number>`.
 
@@ -298,7 +345,7 @@ When you SSH in, you're automatically attached to a tmux session. On first conne
 Each combination of workspace path + environment name produces a **stable instance**:
 
 - The instance name is derived from a hash, so running the same command again reconnects to the existing container.
-- Per-instance state (Claude config, allowed domains, extra mounts) is stored in `~\.claude-sandbox\<instance-name>\`.
+- Per-instance state (Claude config, allowed domains, extra mounts, launch targets) is stored in `~\.claude-sandbox\<instance-name>\`.
 - Multiple sandboxes can run concurrently on different ports.
 
 To fully remove an instance, stop the container and delete its state directory:
@@ -513,7 +560,7 @@ claude-sandbox/
 │       ├── init.sh           # Container init (networking, drops to claude user)
 │       ├── entrypoint.sh     # Container startup (plugin sync, Claude update, SSH, etc.)
 │       ├── tmux-picker.sh    # Tmux session attach/create on SSH connect
-│       └── new-window.sh     # Creates new tmux windows (used by status bar buttons)
+│       └── launcher.sh       # Status bar launch menu; creates new tmux windows
 ├── picker/
 │   ├── Dockerfile            # Alpine-based picker image
 │   ├── compose.yml           # Picker container orchestration
