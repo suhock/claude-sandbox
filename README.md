@@ -613,9 +613,14 @@ claude-sandbox/
 └── environments/
     ├── dotnet/               # .NET 10.0 environment
     │   ├── compose.yml
-    │   └── setup-user.sh
+    │   ├── allowed-domains.conf   # Domains allowed for this environment only
+    │   ├── setup-root.sh
+    │   ├── setup-user.sh
+    │   └── config/
+    │       └── NuGet.Config  # Registers the host cache as a fallback package folder
     ├── php/                  # PHP multi-version environment
     │   ├── compose.yml
+    │   ├── allowed-domains.conf
     │   ├── setup-root.sh
     │   ├── setup-user.sh
     │   └── claude-lsp-plugin.json  # Registers phpactor with Claude Code's LSP tool
