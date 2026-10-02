@@ -48,9 +48,9 @@ Additionally, there is a lightweight management container that discovers all run
 
 ## Prerequisites
 
-- **Windows 10/11** with PowerShell 5.0+
-- **Docker Desktop** installed and running
-- **SSH client** (built-in on modern Windows)
+- **Windows 10/11** with PowerShell 5.0+, or **Linux** with bash and `jq` (`run.sh` refuses to start without it)
+- **Docker** -- Docker Desktop on Windows, Docker Engine plus the Compose plugin on Linux
+- **SSH client** (built-in on modern Windows and on most Linux distributions)
 - **SSH key pair** for authentication (see [SSH Authentication](#ssh-authentication))
 
 ## Installation
@@ -62,17 +62,21 @@ Additionally, there is a lightweight management container that discovers all run
    cd claude-sandbox
    ```
 
-2. Run the installer to add the `claude-sandbox` command to your PATH:
+2. Run the installer for your platform to add the `claude-sandbox` command to your PATH:
 
    ```powershell
-   .\install.ps1
+   .\install.ps1     # Windows
    ```
 
-   This creates wrapper scripts in `~\.local\bin` and adds that directory to your user PATH.
+   ```bash
+   ./install.sh      # Linux
+   ```
+
+   Both create a wrapper script in `~\.local\bin` (`~/.local/bin` on Linux) and register tab completion. `install.ps1` adds the directory to your user PATH and sources the completer from your PowerShell profile; `install.sh` appends both to `~/.bashrc` (or `~/.zshrc`).
 
 3. Restart your terminal so the PATH change takes effect.
 
-The Windows wrapper declares the same parameters as `run.ps1` so tab completion works, so re-run `.\install.ps1` after pulling a version that adds new options -- otherwise the wrapper rejects them as unknown.
+Both wrappers are generated from the CLI's current options -- `install.ps1` copies the parameter declarations out of `run.ps1`, and `install.sh` writes a bash completion function listing the long flags -- so re-run the installer after pulling a version that adds new options. Otherwise the Windows wrapper rejects them as unknown, and Linux completion won't offer them.
 
 ## Usage
 
@@ -116,7 +120,7 @@ claude-sandbox -AddFirewallRule [-Environment <name>]
 | `-ListLaunchers`   | Print the tmux status bar launch targets (see [below](#launch-targets)) |
 | `-Picker`          | Open the sandbox picker (interactive menu)            |
 | `-CopySshKeys`     | Import SSH keys from `~/.ssh` (see [below](#ssh-authentication)) |
-| `-AddFirewallRule` | Open SSH ports (sandbox + picker) in Windows Firewall (requests elevation) |
+| `-AddFirewallRule` | Open SSH ports (sandbox + picker) in Windows Firewall (Windows only; requests elevation) |
 
 **Options:**
 
@@ -131,6 +135,8 @@ claude-sandbox -AddFirewallRule [-Environment <name>]
 | `-RemoveNetwork` | Drop a network by name                               |
 | `-Launcher`     | Status bar launch target: `<label>=<container-path>[:key=<k>]` (see [below](#launch-targets)) |
 | `-RemoveLauncher` | Drop a launch target by its label                   |
+
+**On Linux** the same commands are long flags in kebab case -- `claude-sandbox --start --environment base --workdir /srv/myapp`, `--update-claude`, `--list-domains`, and so on. Two differences beyond the spelling: the options that take a list are **repeatable** rather than comma-separated (`--mount`, `--remove-mount`, `--network`, `--remove-network`, `--launcher`, `--remove-launcher`; `--allow-domain` accepts either), and there is no `--add-firewall-rule` -- open the ports with your own firewall tool (`sudo ufw allow 22000/tcp`). On both platforms, running `claude-sandbox` where no environment can be inferred prints the full flag list.
 
 If you've previously launched a sandbox for a directory and there is only one environment associated with it, you can omit `-Environment` and it will be inferred automatically:
 
@@ -575,8 +581,10 @@ Three things worth knowing:
 claude-sandbox/
 ├── docker-compose.yml        # Main orchestration (gateway + claude services)
 ├── dev.compose.yml           # Dev overrides (bind-mounts runtime scripts)
-├── run.ps1                   # Entry point for launching sandboxes
-├── install.ps1               # CLI installation script
+├── run.ps1                   # Entry point for launching sandboxes (Windows)
+├── run.sh                    # Entry point for launching sandboxes (Linux)
+├── install.ps1               # CLI installation script (Windows)
+├── install.sh                # CLI installation script (Linux)
 ├── gateway/
 │   ├── Dockerfile            # Alpine-based gateway image
 │   ├── dnsmasq.conf          # DNS configuration
