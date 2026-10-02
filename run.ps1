@@ -26,6 +26,9 @@ param(
 Set-StrictMode -Version Latest
 $ErrorActionPreference = "Stop"
 
+# Absolute before anything hashes it, or a relative -WorkDir names a different instance
+$WorkDir = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($WorkDir)
+
 # Sandbox config directory (shared across all instances)
 $SandboxDir = Join-Path $env:USERPROFILE ".claude-sandbox"
 

@@ -77,6 +77,9 @@ done
 # Default action
 [ -z "$ACTION" ] && ACTION="start"
 
+# Absolute before anything hashes it, or a relative --workdir names a different instance
+WORKDIR="$(realpath -m "$WORKDIR")"
+
 # --- Color helpers ---
 
 yellow() { echo -e "\033[33m$*\033[0m"; }
