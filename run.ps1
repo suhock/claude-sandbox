@@ -16,6 +16,9 @@ param(
     [string[]]$Mount = @(),
     [string[]]$RemoveMount = @(),
     [switch]$ListMounts,
+    [string[]]$Network = @(),
+    [string[]]$RemoveNetwork = @(),
+    [switch]$ListNetworks,
     [string[]]$Launcher = @(),
     [string[]]$RemoveLauncher = @(),
     [switch]$ListLaunchers,
@@ -49,6 +52,9 @@ $ReservedMountTargets = @(
 # Set when -Mount/-RemoveMount actually changed the set, so a running sandbox is recreated
 $MountsChanged = $false
 
+# Set when -Network/-RemoveNetwork changed the set, so a running stack is restarted
+$NetworksChanged = $false
+
 # Menu keys handed out to launchers that do not pin one. 'b' is the Bash entry.
 $LauncherKeyPool = @('1','2','3','4','5','6','7','8','9') +
     ([char[]]'acdefghijklmnopqrstuvwxyz' | ForEach-Object { [string]$_ })
@@ -59,8 +65,8 @@ $ValidEnvironments = Get-ChildItem -Directory (Join-Path $PSScriptRoot "environm
 # --- Functions ---
 
 function Main {
-    $ExclusiveFlags = @(@($Start, $Rebuild, $Restart, $Connect, $Picker, $CopySshKeys, $AddFirewallRule, $UpdateClaude, ($AllowDomain.Count -gt 0), $ListDomains, $ListMounts, $ListLaunchers) | Where-Object { $_ })
-    $NonBuildAction = ($Connect -or $Picker -or $CopySshKeys -or $AddFirewallRule -or $UpdateClaude -or $ListDomains -or $ListMounts -or $ListLaunchers -or $AllowDomain.Count -gt 0)
+    $ExclusiveFlags = @(@($Start, $Rebuild, $Restart, $Connect, $Picker, $CopySshKeys, $AddFirewallRule, $UpdateClaude, ($AllowDomain.Count -gt 0), $ListDomains, $ListMounts, $ListNetworks, $ListLaunchers) | Where-Object { $_ })
+    $NonBuildAction = ($Connect -or $Picker -or $CopySshKeys -or $AddFirewallRule -or $UpdateClaude -or $ListDomains -or $ListMounts -or $ListNetworks -or $ListLaunchers -or $AllowDomain.Count -gt 0)
 
     if ($SandboxDev -and $NonBuildAction -and -not $Picker) {
         Write-Error "-SandboxDev can only be used with -Start, -Rebuild, -Restart, or -Picker"
@@ -68,12 +74,17 @@ function Main {
     }
 
     if ($ExclusiveFlags.Count -gt 1) {
-        Write-Error "Only one of -Start, -Rebuild, -Restart, -Connect, -Picker, -CopySshKeys, -AddFirewallRule, -UpdateClaude, -AllowDomain, -ListDomains, -ListMounts, -ListLaunchers can be specified"
+        Write-Error "Only one of -Start, -Rebuild, -Restart, -Connect, -Picker, -CopySshKeys, -AddFirewallRule, -UpdateClaude, -AllowDomain, -ListDomains, -ListMounts, -ListNetworks, -ListLaunchers can be specified"
         exit 1
     }
 
     if (($Mount.Count -gt 0 -or $RemoveMount.Count -gt 0) -and $NonBuildAction) {
         Write-Error "-Mount/-RemoveMount can only be used with -Start, -Rebuild, or -Restart"
+        exit 1
+    }
+
+    if (($Network.Count -gt 0 -or $RemoveNetwork.Count -gt 0) -and $NonBuildAction) {
+        Write-Error "-Network/-RemoveNetwork can only be used with -Start, -Rebuild, or -Restart"
         exit 1
     }
 
@@ -85,6 +96,13 @@ function Main {
     # Reject bad specs before any state directory or port is claimed
     foreach ($spec in $Mount) { ConvertTo-Mount $spec | Out-Null }
     foreach ($spec in $Launcher) { ConvertTo-Launcher $spec | Out-Null }
+    foreach ($spec in @($Network) + @($RemoveNetwork)) { ConvertTo-Network $spec | Out-Null }
+    foreach ($spec in $Network) {
+        if (-not (Test-DockerNetwork (ConvertTo-Network $spec))) {
+            Write-Error "No such Docker network: $spec"
+            exit 1
+        }
+    }
 
     if ($NoCache -and -not $Rebuild) {
         Write-Error "-NoCache can only be used with -Rebuild"
@@ -140,6 +158,11 @@ function Main {
         return
     }
 
+    if ($ListNetworks) {
+        Show-Networks (Get-InstanceName $Environment)
+        return
+    }
+
     if ($ListLaunchers) {
         Show-Launchers (Get-InstanceName $Environment)
         return
@@ -171,6 +194,9 @@ function Show-Usage {
     Write-Host "  claude-sandbox -ListDomains [-Environment <name>]"
     Write-Host "  claude-sandbox -RemoveMount <container-path>[,<path>...] [-Environment <name>]"
     Write-Host "  claude-sandbox -ListMounts [-Environment <name>]"
+    Write-Host "  claude-sandbox -Network <name>[,<name>...] [-Environment <name>]"
+    Write-Host "  claude-sandbox -RemoveNetwork <name>[,<name>...] [-Environment <name>]"
+    Write-Host "  claude-sandbox -ListNetworks [-Environment <name>]"
     Write-Host "  claude-sandbox -Launcher <spec>[,<spec>...] [-Environment <name>]"
     Write-Host "  claude-sandbox -RemoveLauncher <label>[,<label>...] [-Environment <name>]"
     Write-Host "  claude-sandbox -ListLaunchers [-Environment <name>]"
@@ -190,6 +216,7 @@ function Show-Usage {
     Write-Host "  -AllowDomain      Allow domains through the gateway now (no rebuild, persists)"
     Write-Host "  -ListDomains      List the domains the gateway currently allows"
     Write-Host "  -ListMounts       List the directories mounted into the sandbox"
+    Write-Host "  -ListNetworks     List the external Docker networks the gateway is attached to"
     Write-Host "  -ListLaunchers    List the tmux status bar launch targets"
     Write-Host "  -Picker           Open the native sandbox picker (interactive menu)"
     Write-Host "  -CopySshKeys      Populate ~/.claude-sandbox/authorized_keys from ~/.ssh"
@@ -202,6 +229,8 @@ function Show-Usage {
     Write-Host "  -SshPort      SSH port (default: auto-assigned)"
     Write-Host "  -Mount        Directory to mount: <host-path>:<container-path>[:ro]"
     Write-Host "  -RemoveMount  Drop a mount by its container path (including /workspace)"
+    Write-Host "  -Network      External Docker network to attach the gateway to, by name"
+    Write-Host "  -RemoveNetwork  Detach the gateway from a network by name"
     Write-Host "  -Launcher     Status bar launch target: <label>=<container-path>[:key=<k>]"
     Write-Host "                (defaults to one per mount)"
     Write-Host "  -RemoveLauncher  Drop a launch target by its label"
@@ -428,6 +457,121 @@ function Show-Mounts([string]$InstanceName) {
         foreach ($mount in $mounts) {
             $mode = if ($mount.readOnly) { " (read-only)" } else { "" }
             Write-Host "  $($mount.source) -> $($mount.target)$mode"
+        }
+    }
+    Write-Host ""
+}
+
+function Get-InstanceNetworks([string]$InstanceName) {
+    $config = Read-InstanceConfig $InstanceName
+    $networks = @()
+    if ($config.ContainsKey("networks") -and $config["networks"]) {
+        $networks = @($config["networks"] | ForEach-Object { [string]$_ })
+    }
+    # Leading comma: an empty array would otherwise unroll to $null on return
+    return ,$networks
+}
+
+function ConvertTo-Network([string]$Spec) {
+    $name = $Spec.Trim()
+    if ($name -notmatch '^[A-Za-z0-9][A-Za-z0-9_.-]*$') {
+        Write-Error "Invalid network '$Spec'. Expected a Docker network name"
+        exit 1
+    }
+    return $name
+}
+
+function Test-DockerNetwork([string]$Name) {
+    docker network inspect $Name --format '{{.Name}}' 2>$null | Out-Null
+    return ($LASTEXITCODE -eq 0)
+}
+
+# IPv4 only: the gateway's rules for these subnets are iptables, not ip6tables
+function Get-NetworkSubnets([string]$Name) {
+    $out = docker network inspect $Name --format '{{range .IPAM.Config}}{{println .Subnet}}{{end}}' 2>$null
+    if ($LASTEXITCODE -ne 0) { return ,@() }
+    return ,@($out | ForEach-Object { $_.Trim() } | Where-Object { $_ -and $_ -notmatch ':' })
+}
+
+function Update-InstanceNetworks([string]$InstanceName) {
+    $config = Read-InstanceConfig $InstanceName
+    $networks = Get-InstanceNetworks $InstanceName
+    $dirty = $false
+
+    foreach ($spec in $RemoveNetwork) {
+        $name = ConvertTo-Network $spec
+        $kept = @($networks | Where-Object { $_ -ne $name })
+        if ($kept.Count -eq $networks.Count) {
+            Write-Host "Not attached to network $name"
+            continue
+        }
+        $networks = $kept
+        $script:NetworksChanged = $true
+        $dirty = $true
+        Write-Host "Detached from network: $name"
+    }
+
+    foreach ($spec in $Network) {
+        $name = ConvertTo-Network $spec
+        if ($networks -contains $name) { continue }
+        $networks = @($networks) + $name
+        $script:NetworksChanged = $true
+        $dirty = $true
+        Write-Host "Attaching the gateway to network: $name"
+    }
+
+    if ($dirty) {
+        $config["networks"] = @($networks)
+        Write-InstanceConfig $InstanceName $config
+    }
+
+    return Write-NetworksOverride $networks
+}
+
+function Write-NetworksOverride([string[]]$Networks) {
+    $OverrideFile = Join-Path $env:CLAUDE_STATE_DIR "networks.compose.yml"
+
+    if (-not $Networks -or $Networks.Count -eq 0) {
+        if (Test-Path $OverrideFile) { Remove-Item $OverrideFile -Force }
+        $env:SANDBOX_EXTRA_SUBNETS = ""
+        return $null
+    }
+
+    $subnets = @()
+    $declared = @("networks:")
+    $attached = @("services:", "  gateway:", "    networks:")
+    foreach ($name in $Networks) {
+        $found = Get-NetworkSubnets $name
+        if ($found.Count -eq 0) {
+            Write-Host "WARNING: network not found or has no IPv4 subnet: $name" -ForegroundColor Yellow
+        }
+        $subnets += $found
+        $quoted = $name | ConvertTo-Json
+        $declared += "  ${quoted}:"
+        $declared += "    external: true"
+        $attached += "      ${quoted}:"
+    }
+
+    # Read by the gateway's start.sh to open the FORWARD/MASQUERADE rules
+    $env:SANDBOX_EXTRA_SUBNETS = ($subnets -join " ")
+
+    # Compose (Go YAML) chokes on a BOM, which Windows PowerShell's -Encoding UTF8 would write
+    [System.IO.File]::WriteAllText($OverrideFile, (($declared + $attached) -join "`n") + "`n", (New-Object System.Text.UTF8Encoding($false)))
+    return $OverrideFile
+}
+
+function Show-Networks([string]$InstanceName) {
+    $networks = Get-InstanceNetworks $InstanceName
+
+    Write-Host ""
+    Write-Host "[$InstanceName] attached networks:"
+    if ($networks.Count -eq 0) {
+        Write-Host "  (none)"
+    } else {
+        foreach ($name in $networks) {
+            $subnets = Get-NetworkSubnets $name
+            $detail = if ($subnets.Count -eq 0) { "not found" } else { $subnets -join " " }
+            Write-Host "  $name ($detail)"
         }
     }
     Write-Host ""
@@ -830,6 +974,15 @@ function Invoke-Start {
     $ctx = Get-ComposeContext
 
     if (Test-SandboxRunning $ctx.ComposeArgs) {
+        if ($NetworksChanged) {
+            # Only the gateway changes, but the claude container resolved its gateway
+            # IP once at init, so the whole stack goes down rather than risk a stale route
+            Write-Host ""
+            Write-Host "Restarting the sandbox to apply the network change (tmux sessions are lost)..."
+            docker compose @($ctx.ComposeArgs) down
+            Invoke-SandboxUp $ctx
+            return
+        }
         if (-not $MountsChanged) {
             Show-ConnectionInfo $ctx.InstanceName $ctx.Port
             return
@@ -882,6 +1035,12 @@ function Get-ComposeContext {
     }
 
     $Port = Initialize-ComposeEnvironment $InstanceName
+
+    # Applies -Network/-RemoveNetwork, and exports the subnets the gateway opens up
+    $NetworksFile = Update-InstanceNetworks $InstanceName
+    if ($NetworksFile) {
+        $ComposeArgs += @("-f", $NetworksFile)
+    }
 
     # Applies -Mount/-RemoveMount and regenerates the override from the persisted set
     $MountsFile = Update-InstanceMounts $InstanceName

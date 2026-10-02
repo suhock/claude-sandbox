@@ -28,6 +28,10 @@ MOUNTS=()
 REMOVE_MOUNTS=()
 MOUNTS_CHANGED=false
 MOUNTS_FILE=""
+NETWORKS=()
+REMOVE_NETWORKS=()
+NETWORKS_CHANGED=false
+NETWORKS_FILE=""
 LAUNCHERS=()
 REMOVE_LAUNCHERS=()
 
@@ -57,6 +61,9 @@ while [ $# -gt 0 ]; do
         --mount)         MOUNTS+=("$2"); shift 2 ;;
         --remove-mount)  REMOVE_MOUNTS+=("$2"); shift 2 ;;
         --list-mounts)   ACTION="list-mounts"; shift ;;
+        --network)         NETWORKS+=("$2"); shift 2 ;;
+        --remove-network)  REMOVE_NETWORKS+=("$2"); shift 2 ;;
+        --list-networks)   ACTION="list-networks"; shift ;;
         --launcher)        LAUNCHERS+=("$2"); shift 2 ;;
         --remove-launcher) REMOVE_LAUNCHERS+=("$2"); shift 2 ;;
         --list-launchers)  ACTION="list-launchers"; shift ;;
@@ -298,6 +305,110 @@ show_mounts() {
     echo ""
 }
 
+check_network_name() {
+    if [[ ! "$1" =~ ^[A-Za-z0-9][A-Za-z0-9_.-]*$ ]]; then
+        echo "Invalid network '$1'. Expected a Docker network name" >&2
+        return 1
+    fi
+}
+
+# IPv4 only: the gateway's rules for these subnets are iptables, not ip6tables
+network_subnets() {
+    docker network inspect "$1" --format '{{range .IPAM.Config}}{{println .Subnet}}{{end}}' 2>/dev/null \
+        | grep -v ':' | grep -v '^[[:space:]]*$' || true
+}
+
+update_instance_networks() {
+    local instance_name="$1"
+    local config name
+    config="$(instance_config_file "$instance_name")"
+
+    if [ ${#REMOVE_NETWORKS[@]} -gt 0 ]; then
+        for name in "${REMOVE_NETWORKS[@]}"; do
+            local before after
+            before="$(jq '(.networks // []) | length' "$config")"
+            jq --arg n "$name" '.networks = ((.networks // []) | map(select(. != $n)))' "$config" > "$config.tmp"
+            mv "$config.tmp" "$config"
+            after="$(jq '(.networks // []) | length' "$config")"
+            if [ "$before" = "$after" ]; then
+                echo "Not attached to network $name"
+            else
+                echo "Detached from network: $name"
+                NETWORKS_CHANGED=true
+            fi
+        done
+    fi
+
+    if [ ${#NETWORKS[@]} -gt 0 ]; then
+        for name in "${NETWORKS[@]}"; do
+            local matched
+            matched="$(jq --arg n "$name" '(.networks // []) | map(select(. == $n)) | length' "$config")"
+            if [ "$matched" -gt 0 ]; then
+                continue
+            fi
+            jq --arg n "$name" '.networks = ((.networks // []) + [$n])' "$config" > "$config.tmp"
+            mv "$config.tmp" "$config"
+            NETWORKS_CHANGED=true
+            echo "Attaching the gateway to network: $name"
+        done
+    fi
+
+    write_networks_override "$instance_name"
+}
+
+write_networks_override() {
+    local config
+    config="$(instance_config_file "$1")"
+    local file="$CLAUDE_STATE_DIR/networks.compose.yml"
+
+    if [ "$(jq '(.networks // []) | length' "$config")" -eq 0 ]; then
+        rm -f "$file"
+        NETWORKS_FILE=""
+        export SANDBOX_EXTRA_SUBNETS=""
+        return
+    fi
+
+    local subnets="" name found
+    while IFS= read -r name; do
+        found="$(network_subnets "$name" | tr '\n' ' ')"
+        [ -n "$found" ] || yellow "WARNING: network not found or has no IPv4 subnet: $name"
+        subnets="$subnets$found"
+    done < <(jq -r '(.networks // [])[]' "$config")
+
+    {
+        echo "networks:"
+        jq -r '(.networks // [])[] | "  \(. | @json):\n    external: true"' "$config"
+        echo "services:"
+        echo "  gateway:"
+        echo "    networks:"
+        jq -r '(.networks // [])[] | "      \(. | @json):"' "$config"
+    } > "$file"
+
+    NETWORKS_FILE="$file"
+    # Read by the gateway's start.sh to open the FORWARD/MASQUERADE rules
+    export SANDBOX_EXTRA_SUBNETS="${subnets%% }"
+}
+
+show_networks() {
+    local config
+    config="$(instance_config_file "$1")"
+
+    echo ""
+    echo "[$1] attached networks:"
+    if [ ! -f "$config" ] || [ "$(jq '(.networks // []) | length' "$config")" -eq 0 ]; then
+        echo "  (none)"
+    else
+        local name found
+        while IFS= read -r name; do
+            found="$(network_subnets "$name" | tr '\n' ' ')"
+            found="${found% }"
+            [ -n "$found" ] || found="not found"
+            echo "  $name ($found)"
+        done < <(jq -r '(.networks // [])[]' "$config")
+    fi
+    echo ""
+}
+
 # Splits <label>=<container-path>[:key=<k>] into LAUNCHER_LABEL/LAUNCHER_CWD/LAUNCHER_KEY
 parse_launcher() {
     local spec="$1"
@@ -492,6 +603,9 @@ show_usage() {
     echo "  claude-sandbox --list-domains --environment <name>"
     echo "  claude-sandbox --remove-mount <container-path> --environment <name>"
     echo "  claude-sandbox --list-mounts --environment <name>"
+    echo "  claude-sandbox --network <name> --environment <name>"
+    echo "  claude-sandbox --remove-network <name> --environment <name>"
+    echo "  claude-sandbox --list-networks --environment <name>"
     echo "  claude-sandbox --launcher <spec> --environment <name>"
     echo "  claude-sandbox --remove-launcher <label> --environment <name>"
     echo "  claude-sandbox --list-launchers --environment <name>"
@@ -510,6 +624,7 @@ show_usage() {
     echo "  --allow-domain     Allow domains through the gateway now (no rebuild, persists)"
     echo "  --list-domains     List the domains the gateway currently allows"
     echo "  --list-mounts      List the directories mounted into the sandbox"
+    echo "  --list-networks    List the external Docker networks the gateway is attached to"
     echo "  --list-launchers   List the tmux status bar launch targets"
     echo "  --picker           Open the native sandbox picker (interactive menu)"
     echo "  --copy-ssh-keys    Populate ~/.claude-sandbox/authorized_keys from ~/.ssh"
@@ -521,6 +636,8 @@ show_usage() {
     echo "  --ssh-port     SSH port (default: auto-assigned)"
     echo "  --mount        Directory to mount: <host-path>:<container-path>[:ro] (repeatable)"
     echo "  --remove-mount Drop a mount by its container path, /workspace included (repeatable)"
+    echo "  --network      External Docker network to attach the gateway to (repeatable)"
+    echo "  --remove-network Detach the gateway from a network by name (repeatable)"
     echo "  --launcher     Status bar launch target: <label>=<container-path>[:key=<k>]"
     echo "                 (repeatable; defaults to one per mount)"
     echo "  --remove-launcher Drop a launch target by its label (repeatable)"
@@ -731,6 +848,9 @@ init_compose_env() {
 
     ALLOCATED_PORT="$port"
 
+    # Applies --network/--remove-network, and exports the subnets the gateway opens up
+    update_instance_networks "$instance_name"
+
     # Applies --mount/--remove-mount and regenerates the override from the persisted set
     update_instance_mounts "$instance_name"
 
@@ -743,6 +863,9 @@ get_compose_args() {
     local args=("-f" "$SCRIPT_DIR/docker-compose.yml" "-f" "$SCRIPT_DIR/environments/$ENVIRONMENT/compose.yml")
     if [ "$SANDBOX_DEV" = true ]; then
         args+=("-f" "$SCRIPT_DIR/dev.compose.yml")
+    fi
+    if [ -n "$NETWORKS_FILE" ]; then
+        args+=("-f" "$NETWORKS_FILE")
     fi
     if [ -n "$MOUNTS_FILE" ]; then
         args+=("-f" "$MOUNTS_FILE")
@@ -857,7 +980,7 @@ show_ssh_warnings() {
 # --- Validation ---
 
 # Check exclusive flags
-NON_BUILD_ACTIONS="^(connect|picker|copy-ssh-keys|update-claude|allow-domain|list-domains|list-mounts|list-launchers)$"
+NON_BUILD_ACTIONS="^(connect|picker|copy-ssh-keys|update-claude|allow-domain|list-domains|list-mounts|list-networks|list-launchers)$"
 
 if [ "$SANDBOX_DEV" = true ] && [[ "$ACTION" =~ $NON_BUILD_ACTIONS ]] && [ "$ACTION" != "picker" ]; then
     echo "--sandbox-dev can only be used with --start, --rebuild, --restart, or --picker" >&2
@@ -866,6 +989,11 @@ fi
 
 if { [ ${#MOUNTS[@]} -gt 0 ] || [ ${#REMOVE_MOUNTS[@]} -gt 0 ]; } && [[ "$ACTION" =~ $NON_BUILD_ACTIONS ]]; then
     echo "--mount/--remove-mount can only be used with --start, --rebuild, or --restart" >&2
+    exit 1
+fi
+
+if { [ ${#NETWORKS[@]} -gt 0 ] || [ ${#REMOVE_NETWORKS[@]} -gt 0 ]; } && [[ "$ACTION" =~ $NON_BUILD_ACTIONS ]]; then
+    echo "--network/--remove-network can only be used with --start, --rebuild, or --restart" >&2
     exit 1
 fi
 
@@ -884,6 +1012,22 @@ fi
 if [ ${#LAUNCHERS[@]} -gt 0 ]; then
     for spec in "${LAUNCHERS[@]}"; do
         parse_launcher "$spec" || exit 1
+    done
+fi
+
+if [ ${#NETWORKS[@]} -gt 0 ]; then
+    for spec in "${NETWORKS[@]}"; do
+        check_network_name "$spec" || exit 1
+        if ! docker network inspect "$spec" --format '{{.Name}}' >/dev/null 2>&1; then
+            echo "No such Docker network: $spec" >&2
+            exit 1
+        fi
+    done
+fi
+
+if [ ${#REMOVE_NETWORKS[@]} -gt 0 ]; then
+    for spec in "${REMOVE_NETWORKS[@]}"; do
+        check_network_name "$spec" || exit 1
     done
 fi
 
@@ -951,6 +1095,9 @@ case "$ACTION" in
     list-mounts)
         show_mounts "$instance_name"
         ;;
+    list-networks)
+        show_networks "$instance_name"
+        ;;
     list-launchers)
         show_launchers "$instance_name"
         ;;
@@ -976,7 +1123,14 @@ case "$ACTION" in
         init_compose_env "$instance_name"
         read -ra compose_args <<< "$(get_compose_args)"
         if test_sandbox_running "${compose_args[@]}"; then
-            if [ "$MOUNTS_CHANGED" = true ]; then
+            if [ "$NETWORKS_CHANGED" = true ]; then
+                # Only the gateway changes, but the claude container resolved its gateway
+                # IP once at init, so the whole stack goes down rather than risk a stale route
+                echo ""
+                echo "Restarting the sandbox to apply the network change (tmux sessions are lost)..."
+                docker compose "${compose_args[@]}" down
+                sandbox_up "$ALLOCATED_PORT" "$instance_name"
+            elif [ "$MOUNTS_CHANGED" = true ]; then
                 # Mounts are fixed at container creation, so compose has to replace it
                 echo ""
                 echo "Recreating the sandbox container to apply the mount change (tmux sessions are lost)..."

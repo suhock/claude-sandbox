@@ -60,6 +60,15 @@ iptables -A FORWARD -m state --state ESTABLISHED,RELATED -j ACCEPT
 # Allow traffic to IPs that dnsmasq has resolved for allowed domains
 iptables -A FORWARD -m set --match-set allowed_hosts dst -j ACCEPT
 
+# Extra Docker networks the gateway was attached to (-Network). Joining one is
+# the opt-in, so the whole subnet is reachable. Matching on the destination
+# subnet avoids having to work out which interface Docker gave each network.
+for subnet in ${SANDBOX_EXTRA_SUBNETS:-}; do
+  echo "Allowing attached network $subnet"
+  iptables -A FORWARD -d "$subnet" -j ACCEPT
+  iptables -t nat -A POSTROUTING -d "$subnet" -j MASQUERADE
+done
+
 # Reject everything else
 iptables -A FORWARD -p tcp -j REJECT --reject-with tcp-reset
 iptables -A FORWARD -j REJECT --reject-with icmp-port-unreachable

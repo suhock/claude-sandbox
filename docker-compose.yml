@@ -11,6 +11,8 @@ services:
       dockerfile: gateway/Dockerfile
     environment:
       - SANDBOX_ENV=${SANDBOX_ENV:-base}
+      # IPv4 subnets of the networks attached by -Network, resolved host-side
+      - SANDBOX_EXTRA_SUBNETS=${SANDBOX_EXTRA_SUBNETS:-}
     networks:
       claude-net:
       default:

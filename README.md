@@ -6,7 +6,7 @@ A Docker-based development environment for Windows and Linux that provides isola
 
 ### Security
 - **File system** — Only your project directory is bind-mounted into the container. Claude can read and write files there but has no access to the rest of your host filesystem, unless you explicitly add more directories with [`-Mount`](#mounting-directories).
-- **Networking** — All outbound traffic is routed through an iptables gateway with DNS-based filtering. Only Anthropic domains necessary for Claude Code and specifically specified domains whitelisted for the development environment are allowed.
+- **Networking** — All outbound traffic is routed through an iptables gateway with DNS-based filtering. Only Anthropic domains necessary for Claude Code and specifically specified domains whitelisted for the development environment are allowed. Services on your other Docker networks can be reached by attaching the gateway to them with [`-Network`](#reaching-other-docker-networks).
 
 ### Convenience
 - **Remote access** — Connect from anywhere with your phone or other device.
@@ -88,6 +88,9 @@ claude-sandbox -AllowDomain <domain>[,<domain>...] [-Environment <name>]
 claude-sandbox -ListDomains [-Environment <name>]
 claude-sandbox -RemoveMount <container-path>[,<path>...] [-Environment <name>]
 claude-sandbox -ListMounts [-Environment <name>]
+claude-sandbox -Network <name>[,<name>...] [-Environment <name>]
+claude-sandbox -RemoveNetwork <name>[,<name>...] [-Environment <name>]
+claude-sandbox -ListNetworks [-Environment <name>]
 claude-sandbox -Launcher <spec>[,<spec>...] [-Environment <name>]
 claude-sandbox -RemoveLauncher <label>[,<label>...] [-Environment <name>]
 claude-sandbox -ListLaunchers [-Environment <name>]
@@ -109,6 +112,7 @@ claude-sandbox -AddFirewallRule [-Environment <name>]
 | `-AllowDomain`     | Allow domains through the gateway of a running sandbox (see [below](#network-security)) |
 | `-ListDomains`     | Print the domains the running sandbox's gateway currently allows |
 | `-ListMounts`      | Print the directories mounted into this sandbox (see [below](#mounting-directories)) |
+| `-ListNetworks`    | Print the external Docker networks this sandbox can reach (see [below](#reaching-other-docker-networks)) |
 | `-ListLaunchers`   | Print the tmux status bar launch targets (see [below](#launch-targets)) |
 | `-Picker`          | Open the sandbox picker (interactive menu)            |
 | `-CopySshKeys`     | Import SSH keys from `~/.ssh` (see [below](#ssh-authentication)) |
@@ -123,6 +127,8 @@ claude-sandbox -AddFirewallRule [-Environment <name>]
 | `-SshPort`      | SSH port on the host (default: auto-assigned, range 22001-22999) |
 | `-Mount`        | Directory to mount: `<host-path>:<container-path>[:ro]` (see [below](#mounting-directories)) |
 | `-RemoveMount`  | Drop a mount by its container path, `/workspace` included |
+| `-Network`      | External Docker network to reach, by name (see [below](#reaching-other-docker-networks)) |
+| `-RemoveNetwork` | Drop a network by name                               |
 | `-Launcher`     | Status bar launch target: `<label>=<container-path>[:key=<k>]` (see [below](#launch-targets)) |
 | `-RemoveLauncher` | Drop a launch target by its label                   |
 
@@ -534,6 +540,34 @@ Each entry matches the apex domain **and all its subdomains** (e.g. `symfony.com
 `-AllowDomain` normalizes what you give it, so pasted URLs and wildcards work (`https://*.example.com/docs` becomes `example.com`), and rejects anything that isn't a domain.
 
 > **Warning:** Each domain you add expands the attack surface of the sandbox. An AI agent with network access could exfiltrate code, secrets, or conversation context to any allowed host. Only allow domains you trust and that the environment genuinely needs. Avoid broad wildcards or general-purpose hosts (e.g. `pastebin.com`, `github.com`) unless you fully understand the risk.
+
+### Reaching other Docker networks
+
+An allowlist entry only helps for something the gateway can route to. A service in another Compose project — a local Gitea, a database, a staging API — is usually on its own Docker network with no public name, so allowing a domain is not enough. `-Network` attaches the **gateway** to that network by name:
+
+```powershell
+# What is on offer
+docker network ls
+
+claude-sandbox -Network gitea_gitea
+claude-sandbox -ListNetworks
+claude-sandbox -RemoveNetwork gitea_gitea
+```
+
+Once attached, containers on that network are reachable from the sandbox **by container name**, because the gateway's dnsmasq forwards names it does not own to Docker's own resolver, which now sees that network:
+
+```bash
+git clone http://gitea:3000/matt/myrepo.git
+```
+
+The network name is persisted in `~/.claude-sandbox/<instance-name>/.claude-sandbox.json` and applied by regenerating `networks.compose.yml` in the same directory, so it survives `-Restart` and `-Rebuild`. Attaching or detaching takes the sandbox down and back up (tmux sessions are lost): only the gateway's own attachments change, but the sandbox resolved the gateway's address once at startup, so it is restarted rather than left with a possibly stale route.
+
+Three things worth knowing:
+
+- **The gateway attaches, not the sandbox.** The sandbox still reaches everything through the gateway's default route, so the allowlist keeps working exactly as before and the service sees connections coming from the gateway's address. Attaching the sandbox container directly would instead let Docker re-pick its default gateway, silently routing *all* egress around the filter.
+- **Joining a network allows the whole subnet.** The network's IPv4 subnet is resolved on the host and passed to the gateway, which opens `FORWARD`/`MASQUERADE` for it — there is no per-host allowlist within an attached network, since joining it is itself the opt-in. Only attach networks whose services you would let the agent talk to.
+- **Sandboxes built before this feature need one `-Rebuild`.** The subnet rules live in `gateway/start.sh`, which is baked into the gateway image; until it is rebuilt the name resolves but the traffic is still rejected.
+- **A deleted network is a hard failure.** Compose declares the network `external`, so if it is removed every later command for that sandbox fails until you `-RemoveNetwork` it. `-ListNetworks` prints `not found` for one that has gone.
 
 ## Project structure
 
