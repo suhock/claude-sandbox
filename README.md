@@ -138,7 +138,7 @@ claude-sandbox -AddFirewallRule [-Environment <name>]
 
 **On Linux** the same commands are long flags in kebab case -- `claude-sandbox --start --environment base --workdir /srv/myapp`, `--update-claude`, `--list-domains`, and so on. Two differences beyond the spelling: the options that take a list are **repeatable** rather than comma-separated (`--mount`, `--remove-mount`, `--network`, `--remove-network`, `--launcher`, `--remove-launcher`; `--allow-domain` accepts either), and there is no `--add-firewall-rule` -- open the ports with your own firewall tool (`sudo ufw allow 22000/tcp`). On both platforms, running `claude-sandbox` where no environment can be inferred prints the full flag list.
 
-If you've previously launched a sandbox for a directory and there is only one environment associated with it, you can omit `-Environment` and it will be inferred automatically:
+If you've previously launched a sandbox for a directory and there is only one environment associated with it, you can omit `-Environment` and it will be inferred automatically.
 
 If multiple environments have been used with the same directory, you'll be prompted to specify which one.
 
@@ -422,7 +422,7 @@ No additional configuration is needed -- any plugins you have installed on the h
 
 Every environment builds on the same shared base: git (from the git-core PPA), Node.js 22, tmux, sshd, Claude Code, and the `vim` and `nvim` editors. Ubuntu noble packages neovim 0.9.5; a newer one would mean adding `ppa:neovim-ppa/stable` alongside the git PPA.
 
-### .NET 10.0
+### .NET (multi-SDK)
 
 ```powershell
 claude-sandbox -Environment dotnet
@@ -431,7 +431,7 @@ claude-sandbox -Environment dotnet
 - **Image:** `mcr.microsoft.com/dotnet/sdk:10.0`
 - SDKs 8.0, 9.0, and 11 (preview) installed side-by-side, so `dotnet --list-sdks` reports all four
 - `csharp-ls` language server installed
-- Host NuGet cache (`~/.nuget/packages`) is mounted for persistence
+- Host NuGet cache (`~/.nuget/packages`) is mounted read-only and registered in `NuGet.Config` as a fallback package folder, so cached packages restore without a download; nothing is written back to the host
 
 ### PHP (multi-version)
 
@@ -568,7 +568,7 @@ git clone http://gitea:3000/matt/myrepo.git
 
 The network name is persisted in `~/.claude-sandbox/<instance-name>/.claude-sandbox.json` and applied by regenerating `networks.compose.yml` in the same directory, so it survives `-Restart` and `-Rebuild`. Attaching or detaching takes the sandbox down and back up (tmux sessions are lost): only the gateway's own attachments change, but the sandbox resolved the gateway's address once at startup, so it is restarted rather than left with a possibly stale route.
 
-Three things worth knowing:
+Four things worth knowing:
 
 - **The gateway attaches, not the sandbox.** The sandbox still reaches everything through the gateway's default route, so the allowlist keeps working exactly as before and the service sees connections coming from the gateway's address. Attaching the sandbox container directly would instead let Docker re-pick its default gateway, silently routing *all* egress around the filter.
 - **Joining a network allows the whole subnet.** The network's IPv4 subnet is resolved on the host and passed to the gateway, which opens `FORWARD`/`MASQUERADE` for it — there is no per-host allowlist within an attached network, since joining it is itself the opt-in. Only attach networks whose services you would let the agent talk to.
@@ -611,7 +611,7 @@ claude-sandbox/
 │   ├── picker.ps1            # Native Windows picker (used by -Picker)
 │   └── entrypoint.sh         # Injects picker SSH key into authorized_keys
 └── environments/
-    ├── dotnet/               # .NET 10.0 environment
+    ├── dotnet/               # .NET multi-SDK environment
     │   ├── compose.yml
     │   ├── allowed-domains.conf   # Domains allowed for this environment only
     │   ├── setup-root.sh
