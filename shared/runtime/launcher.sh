@@ -96,6 +96,8 @@ case "$1" in
     gen-menu) gen_menu ;;
     bash)     open_bash ;;
     open)     open_window "$2" ;;
+    # Status bar: the menu arrow only when the button opens a menu
+    arrow)    [ "${#DIRS[@]}" -gt 1 ] && printf ' ▾' ;;
     # Consumed by tmux-picker.sh and the login shell to place the first window
     first)
         name="$(slug "${LABELS[0]:-claude}")"

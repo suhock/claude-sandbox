@@ -334,7 +334,7 @@ When you SSH in, you're automatically attached to a tmux session. On first conne
 | Keyboard | `Ctrl-b c` | `Ctrl-b b` |
 | Status bar | Click `c:+Claude ▾` | Click `b:+Bash` |
 
-`c:+Claude ▾` opens a Claude Code window at a [launch target](#launch-targets). With one target it launches straight away; with several it opens a menu, where each entry has its own shortcut key (`1`-`9`, then letters, `b` for Bash). The window is named after the target, so several Claude windows stay tellable apart. `b:+Bash` always opens a shell at the first target.
+`c:+Claude ▾` opens a Claude Code window at a [launch target](#launch-targets). With one target it launches straight away (and the button drops its `▾`); with several it opens a menu, where each entry has its own shortcut key (`1`-`9`, then letters, `b` for Bash). The window is named after the target, so several Claude windows stay tellable apart. `b:+Bash` always opens a shell at the first target.
 
 **Switching windows:** Click a window tab in the status bar, or use `Ctrl-b <number>`.
 
