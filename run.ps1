@@ -105,6 +105,8 @@ function Main {
     }
 
     if (-not $Environment) {
+        Write-Host ""
+        Write-Host "No sandbox exists for $WorkDir yet; specify one with -Environment <name>"
         Show-Usage
         exit 0
     }

@@ -909,6 +909,8 @@ if [ -z "$ENVIRONMENT" ]; then
 fi
 
 if [ -z "$ENVIRONMENT" ]; then
+    echo ""
+    echo "No sandbox exists for $WORKDIR yet; specify one with --environment <name>"
     show_usage
     exit 0
 fi
