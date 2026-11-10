@@ -76,6 +76,9 @@ services:
       # Status bar launch targets, resolved host-side from the mount list.
       # Read at button-press time, so changes apply without recreating anything.
       - ${CLAUDE_STATE_DIR:-/dev/null}/launchers.conf:/opt/sandbox/launchers.conf:ro
+      # Account tokens for claude-as, one <name>.token each, from -AddAccount.
+      # A directory, so accounts added later appear without a recreate.
+      - ${CLAUDE_STATE_DIR:-/dev/null}/accounts:/opt/sandbox/accounts:ro
       - ${CLAUDE_STATE_DIR:-/dev/null}/.claude:/home/claude/.claude
       - ${CLAUDE_STATE_DIR:-/dev/null}/.claude.json:/home/claude/.claude.json
       - ${HOST_PLUGINS_DIR:-/dev/null}:/host-plugins:ro

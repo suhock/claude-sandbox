@@ -18,6 +18,7 @@ RUN bash /tmp/setup-user.sh
 # can never make it stale — rebuilds always refresh these.
 COPY --chmod=755 shared/runtime/tmux-picker.sh /opt/sandbox/tmux-picker.sh
 COPY --chmod=755 shared/runtime/launcher.sh /opt/sandbox/launcher.sh
+COPY --chmod=755 shared/runtime/claude-as.sh /usr/local/bin/claude-as
 COPY --chmod=644 shared/config/tmux.conf /opt/sandbox/tmux.conf
 COPY --chmod=644 shared/config/bashrc.append /opt/sandbox/bashrc.sh
 COPY --chmod=755 --chown=claude:claude shared/runtime/entrypoint.sh /entrypoint.sh
