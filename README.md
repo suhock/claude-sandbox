@@ -15,6 +15,7 @@ A Docker-based development environment for Windows and Linux that provides isola
 
 ### **Flexibility**
 - **Multiple environments** — Pre-built configurations for working with .NET, Node.js, and PHP. Add new ones with a minimal `compose.yml` and a couple setup scripts.
+- **Multiple accounts** — Launch Claude under any of several Claude accounts (one per employer, say) from the same sandbox.
 
 
 > **NOTE:** These instances should not be directly exposed to the public internet. See [Remote Access](#remote-access) for connecting from other devices.
@@ -98,6 +99,9 @@ claude-sandbox -ListNetworks [-Environment <name>]
 claude-sandbox -Launcher <spec>[,<spec>...] [-Environment <name>]
 claude-sandbox -RemoveLauncher <label>[,<label>...] [-Environment <name>]
 claude-sandbox -ListLaunchers [-Environment <name>]
+claude-sandbox -AddAccount <name> [-Environment <name>]
+claude-sandbox -RemoveAccount <name>[,<name>...] [-Environment <name>]
+claude-sandbox -ListAccounts [-Environment <name>]
 claude-sandbox -Picker
 claude-sandbox -CopySshKeys
 claude-sandbox -AddFirewallRule [-Environment <name>]
@@ -118,6 +122,9 @@ claude-sandbox -AddFirewallRule [-Environment <name>]
 | `-ListMounts`      | Print the directories mounted into this sandbox (see [below](#mounting-directories)) |
 | `-ListNetworks`    | Print the external Docker networks this sandbox can reach (see [below](#reaching-other-docker-networks)) |
 | `-ListLaunchers`   | Print the tmux status bar launch targets (see [below](#launch-targets)) |
+| `-AddAccount`      | Add a Claude account to launch under (see [below](#multiple-accounts)) |
+| `-RemoveAccount`   | Remove accounts by name                               |
+| `-ListAccounts`    | Print the accounts Claude can be launched under       |
 | `-Picker`          | Open the sandbox picker (interactive menu)            |
 | `-CopySshKeys`     | Import SSH keys from `~/.ssh` (see [below](#ssh-authentication)) |
 | `-AddFirewallRule` | Open SSH ports (sandbox + picker) in Windows Firewall (Windows only; requests elevation) |
@@ -136,7 +143,7 @@ claude-sandbox -AddFirewallRule [-Environment <name>]
 | `-Launcher`     | Status bar launch target: `<label>=<container-path>[:key=<k>]` (see [below](#launch-targets)) |
 | `-RemoveLauncher` | Drop a launch target by its label                   |
 
-**On Linux** the same commands are long flags in kebab case -- `claude-sandbox --start --environment base --workdir /srv/myapp`, `--update-claude`, `--list-domains`, and so on. Two differences beyond the spelling: the options that take a list are **repeatable** rather than comma-separated (`--mount`, `--remove-mount`, `--network`, `--remove-network`, `--launcher`, `--remove-launcher`; `--allow-domain` accepts either), and there is no `--add-firewall-rule` -- open the ports with your own firewall tool (`sudo ufw allow 22000/tcp`). On both platforms, running `claude-sandbox` where no environment can be inferred prints the full flag list.
+**On Linux** the same commands are long flags in kebab case -- `claude-sandbox --start --environment base --workdir /srv/myapp`, `--update-claude`, `--list-domains`, and so on. Two differences beyond the spelling: the options that take a list are **repeatable** rather than comma-separated (`--mount`, `--remove-mount`, `--network`, `--remove-network`, `--launcher`, `--remove-launcher`, `--remove-account`; `--allow-domain` accepts either), and there is no `--add-firewall-rule` -- open the ports with your own firewall tool (`sudo ufw allow 22000/tcp`). On both platforms, running `claude-sandbox` where no environment can be inferred prints the full flag list.
 
 If you've previously launched a sandbox for a directory and there is only one environment associated with it, you can omit `-Environment` and it will be inferred automatically.
 
@@ -238,6 +245,32 @@ claude-sandbox --launcher "Frontend=/workspace/web" --launcher "API=/workspace/a
 claude-sandbox --list-launchers
 claude-sandbox --remove-launcher API
 ```
+
+### Multiple accounts
+
+A sandbox can launch Claude under several Claude subscription accounts -- one per employer plus a personal one, say. Each account is a long-lived token from `claude setup-token`, and launching under it sets `CLAUDE_CODE_OAUTH_TOKEN`. Everything else is shared: settings, plugins, history and memory are the sandbox's one `~/.claude`.
+
+```powershell
+claude-sandbox -AddAccount fivetwo
+# Paste a token from 'claude setup-token', or press Enter to run it in the sandbox now.
+
+claude-sandbox -ListAccounts
+claude-sandbox -RemoveAccount fivetwo
+```
+
+Pressing Enter runs `claude setup-token` inside the sandbox (starting it if needed): sign in to the account in your browser, then paste the token it prints. A token already made elsewhere -- for another sandbox, say -- can be pasted directly instead, and the sandbox does not need to be running for that.
+
+Once a sandbox has accounts, Claude always runs under one of them:
+
+- With **several**, picking a launch target opens a second menu of accounts beside the first; with one launch target the button opens the account menu directly. The first window of a new tmux session asks in the terminal instead.
+- With **one**, it is used without asking.
+- With **none**, Claude uses the sandbox's own `/login`, as before.
+
+Windows are named `<label>@<account>`, so the status bar shows which account each one is. In a Bash window, `claude-as <account> [claude args...]` starts Claude under an account by hand (`claude-as` alone asks); plain `claude` still uses the `/login`.
+
+Accounts are per instance: tokens are stored in `~\.claude-sandbox\<instance-name>\accounts\<name>.token` and mounted read-only into the container, so an account added or removed takes effect on the next launch without recreating anything. A sandbox built before accounts existed needs one `-Rebuild` to pick up `claude-as` and the mount. Tokens last about a year; when one expires, `-AddAccount` the same name again to replace it.
+
+On Linux the flags are `--add-account`, `--remove-account` (repeatable) and `--list-accounts`.
 
 ### SSH authentication
 
@@ -357,7 +390,7 @@ When you SSH in, you're automatically attached to a tmux session. On first conne
 Each combination of workspace path + environment name produces a **stable instance**:
 
 - The instance name is derived from a hash, so running the same command again reconnects to the existing container.
-- Per-instance state (Claude config, allowed domains, extra mounts, launch targets) is stored in `~\.claude-sandbox\<instance-name>\`.
+- Per-instance state (Claude config, allowed domains, extra mounts, launch targets, account tokens) is stored in `~\.claude-sandbox\<instance-name>\`.
 - Multiple sandboxes can run concurrently on different ports.
 
 To fully remove an instance, stop the container and delete its state directory:
@@ -602,7 +635,8 @@ claude-sandbox/
 │       ├── init.sh           # Container init (networking, drops to claude user)
 │       ├── entrypoint.sh     # Container startup (plugin sync, Claude update, SSH, etc.)
 │       ├── tmux-picker.sh    # Tmux session attach/create on SSH connect
-│       └── launcher.sh       # Status bar launch menu; creates new tmux windows
+│       ├── launcher.sh       # Status bar launch menu; creates new tmux windows
+│       └── claude-as.sh      # Runs Claude under an account's token (installed as claude-as)
 ├── picker/
 │   ├── Dockerfile            # Alpine-based picker image
 │   ├── compose.yml           # Picker container orchestration

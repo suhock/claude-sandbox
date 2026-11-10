@@ -22,6 +22,9 @@ param(
     [string[]]$Launcher = @(),
     [string[]]$RemoveLauncher = @(),
     [switch]$ListLaunchers,
+    [string]$AddAccount,
+    [string[]]$RemoveAccount = @(),
+    [switch]$ListAccounts,
     [switch]$SandboxDev,
     [switch]$NoCache
 )
@@ -46,7 +49,7 @@ $AuthorizedKeysFile = Join-Path $SandboxDir "authorized_keys"
 $ReservedMountTargets = @(
     "/home/claude", "/home/claude/.claude", "/home/claude/.claude.json",
     "/host-plugins", "/host-ssh-keys", "/host-ssh-keys/authorized_keys",
-    "/etc/ssh/keys", "/opt/sandbox", "/init.sh", "/entrypoint.sh"
+    "/etc/ssh/keys", "/opt/sandbox", "/opt/sandbox/accounts", "/init.sh", "/entrypoint.sh"
 )
 
 # Set when -Mount/-RemoveMount actually changed the set, so a running sandbox is recreated
@@ -65,8 +68,8 @@ $ValidEnvironments = Get-ChildItem -Directory (Join-Path $PSScriptRoot "environm
 # --- Functions ---
 
 function Main {
-    $ExclusiveFlags = @(@($Start, $Rebuild, $Restart, $Connect, $Picker, $CopySshKeys, $AddFirewallRule, $UpdateClaude, ($AllowDomain.Count -gt 0), $ListDomains, $ListMounts, $ListNetworks, $ListLaunchers) | Where-Object { $_ })
-    $NonBuildAction = ($Connect -or $Picker -or $CopySshKeys -or $AddFirewallRule -or $UpdateClaude -or $ListDomains -or $ListMounts -or $ListNetworks -or $ListLaunchers -or $AllowDomain.Count -gt 0)
+    $ExclusiveFlags = @(@($Start, $Rebuild, $Restart, $Connect, $Picker, $CopySshKeys, $AddFirewallRule, $UpdateClaude, ($AllowDomain.Count -gt 0), $ListDomains, $ListMounts, $ListNetworks, $ListLaunchers, [bool]$AddAccount, ($RemoveAccount.Count -gt 0), $ListAccounts) | Where-Object { $_ })
+    $NonBuildAction = ($Connect -or $Picker -or $CopySshKeys -or $AddFirewallRule -or $UpdateClaude -or $ListDomains -or $ListMounts -or $ListNetworks -or $ListLaunchers -or $AllowDomain.Count -gt 0 -or $AddAccount -or $RemoveAccount.Count -gt 0 -or $ListAccounts)
 
     if ($SandboxDev -and $NonBuildAction -and -not $Picker) {
         Write-Error "-SandboxDev can only be used with -Start, -Rebuild, -Restart, or -Picker"
@@ -74,7 +77,7 @@ function Main {
     }
 
     if ($ExclusiveFlags.Count -gt 1) {
-        Write-Error "Only one of -Start, -Rebuild, -Restart, -Connect, -Picker, -CopySshKeys, -AddFirewallRule, -UpdateClaude, -AllowDomain, -ListDomains, -ListMounts, -ListNetworks, -ListLaunchers can be specified"
+        Write-Error "Only one of -Start, -Rebuild, -Restart, -Connect, -Picker, -CopySshKeys, -AddFirewallRule, -UpdateClaude, -AllowDomain, -ListDomains, -ListMounts, -ListNetworks, -ListLaunchers, -AddAccount, -RemoveAccount, -ListAccounts can be specified"
         exit 1
     }
 
@@ -96,6 +99,7 @@ function Main {
     # Reject bad specs before any state directory or port is claimed
     foreach ($spec in $Mount) { ConvertTo-Mount $spec | Out-Null }
     foreach ($spec in $Launcher) { ConvertTo-Launcher $spec | Out-Null }
+    if ($AddAccount -and -not (Test-AccountName $AddAccount)) { exit 1 }
     foreach ($spec in @($Network) + @($RemoveNetwork)) { ConvertTo-Network $spec | Out-Null }
     foreach ($spec in $Network) {
         if (-not (Test-DockerNetwork (ConvertTo-Network $spec))) {
@@ -168,6 +172,21 @@ function Main {
         return
     }
 
+    if ($AddAccount) {
+        Invoke-AddAccount $AddAccount
+        return
+    }
+
+    if ($RemoveAccount.Count -gt 0) {
+        Remove-Accounts (Get-InstanceName $Environment)
+        return
+    }
+
+    if ($ListAccounts) {
+        Show-Accounts (Get-InstanceName $Environment)
+        return
+    }
+
     if ($Connect) {
         Invoke-Connect
     } elseif ($Restart) {
@@ -200,6 +219,9 @@ function Show-Usage {
     Write-Host "  claude-sandbox -Launcher <spec>[,<spec>...] [-Environment <name>]"
     Write-Host "  claude-sandbox -RemoveLauncher <label>[,<label>...] [-Environment <name>]"
     Write-Host "  claude-sandbox -ListLaunchers [-Environment <name>]"
+    Write-Host "  claude-sandbox -AddAccount <name> [-Environment <name>]"
+    Write-Host "  claude-sandbox -RemoveAccount <name>[,<name>...] [-Environment <name>]"
+    Write-Host "  claude-sandbox -ListAccounts [-Environment <name>]"
     Write-Host "  claude-sandbox -Picker"
     Write-Host "  claude-sandbox -CopySshKeys"
     Write-Host "  claude-sandbox -AddFirewallRule [-Environment <name>]"
@@ -218,6 +240,9 @@ function Show-Usage {
     Write-Host "  -ListMounts       List the directories mounted into the sandbox"
     Write-Host "  -ListNetworks     List the external Docker networks the gateway is attached to"
     Write-Host "  -ListLaunchers    List the tmux status bar launch targets"
+    Write-Host "  -AddAccount       Add a Claude account to launch under (claude setup-token)"
+    Write-Host "  -RemoveAccount    Remove an account by name"
+    Write-Host "  -ListAccounts     List the accounts Claude can be launched under"
     Write-Host "  -Picker           Open the native sandbox picker (interactive menu)"
     Write-Host "  -CopySshKeys      Populate ~/.claude-sandbox/authorized_keys from ~/.ssh"
     Write-Host "  -AddFirewallRule  Open the SSH port in Windows Firewall (requests UAC)"
@@ -752,6 +777,111 @@ function Show-Launchers([string]$InstanceName) {
     Write-Host ""
 }
 
+# Account names become token file names, menu labels and tmux window suffixes
+function Test-AccountName([string]$Name) {
+    if ($Name -cnotmatch '^[a-z0-9][a-z0-9_-]*$') {
+        Write-Error "Invalid account name '$Name'. Use lowercase letters, digits, '-' and '_'"
+        return $false
+    }
+    return $true
+}
+
+function Get-AccountsDir([string]$InstanceName) {
+    Join-Path (Join-Path $SandboxDir $InstanceName) "accounts"
+}
+
+function Get-AccountNames([string]$InstanceName) {
+    $dir = Get-AccountsDir $InstanceName
+    if (-not (Test-Path $dir -PathType Container)) { return @() }
+    @(Get-ChildItem $dir -Filter "*.token" -File | Where-Object { $_.Length -gt 0 } |
+        Sort-Object Name | ForEach-Object { $_.BaseName })
+}
+
+function Read-AccountToken {
+    $secure = Read-Host "Token" -AsSecureString
+    $bstr = [Runtime.InteropServices.Marshal]::SecureStringToBSTR($secure)
+    try {
+        return ([Runtime.InteropServices.Marshal]::PtrToStringBSTR($bstr)).Trim()
+    } finally {
+        [Runtime.InteropServices.Marshal]::ZeroFreeBSTR($bstr)
+    }
+}
+
+function Invoke-AddAccount([string]$Name) {
+    $InstanceName = Get-InstanceName $Environment
+
+    Write-Host ""
+    Write-Host "Paste a token from 'claude setup-token', or press Enter to run it in the sandbox now."
+    $token = Read-AccountToken
+    if (-not $token) {
+        $ctx = Get-ComposeContext
+        if (-not (Test-SandboxRunning $ctx.ComposeArgs)) {
+            Write-Host "Sandbox not running; starting it to sign in..."
+            Invoke-SandboxUp $ctx
+        }
+        Write-Host ""
+        Write-Host "Sign in to the account for '$Name'; the token is printed at the end."
+        docker compose @($ctx.ComposeArgs) exec -u claude claude bash -lc 'claude setup-token'
+        Write-Host ""
+        Write-Host "Paste the token printed above."
+        $token = Read-AccountToken
+    }
+    if (-not $token.StartsWith("sk-ant-")) {
+        Write-Error "That is not a Claude token (expected sk-ant-...); nothing was saved"
+        exit 1
+    }
+
+    $dir = Get-AccountsDir $InstanceName
+    New-Item -ItemType Directory -Force -Path $dir | Out-Null
+    $Path = Join-Path $dir "$Name.token"
+
+    # Swapped in by rename rather than rewritten, so the container never reads a
+    # half-written token through the directory mount
+    $tmp = "$Path.tmp"
+    [System.IO.File]::WriteAllText($tmp, $token, (New-Object System.Text.UTF8Encoding($false)))
+    if (Test-Path $Path) {
+        [System.IO.File]::Replace($tmp, $Path, [NullString]::Value)
+    } else {
+        [System.IO.File]::Move($tmp, $Path)
+    }
+    Write-Host "Saved account: $Name"
+
+    # Containers created before accounts existed lack the mount
+    $container = "claude-$InstanceName-claude-1"
+    if (docker ps -q --filter "name=^$container$" 2>$null) {
+        docker exec $container test -x /usr/local/bin/claude-as -a -d /opt/sandbox/accounts 2>$null
+        if ($LASTEXITCODE -ne 0) {
+            Write-Host "This sandbox predates accounts; -Rebuild it to make them available."
+        }
+    }
+}
+
+function Remove-Accounts([string]$InstanceName) {
+    $dir = Get-AccountsDir $InstanceName
+    foreach ($name in $RemoveAccount) {
+        $Path = Join-Path $dir "$($name.Trim()).token"
+        if (Test-Path $Path -PathType Leaf) {
+            Remove-Item $Path -Force
+            Write-Host "Removed account: $name"
+        } else {
+            Write-Host "No account named $name"
+        }
+    }
+}
+
+function Show-Accounts([string]$InstanceName) {
+    Write-Host ""
+    Write-Host "[$InstanceName] accounts:"
+    $names = @(Get-AccountNames $InstanceName)
+    if ($names.Count -eq 0) {
+        Write-Host "  (none - Claude uses the sandbox's own /login)"
+    }
+    foreach ($n in $names) {
+        Write-Host "  $n"
+    }
+    Write-Host ""
+}
+
 function Resolve-Environment {
     $MatchedEnvs = @()
 
@@ -1080,6 +1210,15 @@ function Initialize-ComposeEnvironment([string]$InstanceName) {
     }
     if (-not (Test-Path $DomainsFile)) {
         New-Item -ItemType File -Force -Path $DomainsFile | Out-Null
+    }
+
+    # Account tokens for claude-as; must exist so Docker mounts our directory
+    $AccountsDir = Get-AccountsDir $InstanceName
+    if (Test-Path $AccountsDir -PathType Leaf) {
+        Remove-Item $AccountsDir -Force
+    }
+    if (-not (Test-Path $AccountsDir)) {
+        New-Item -ItemType Directory -Force -Path $AccountsDir | Out-Null
     }
 
     # Resolve or allocate SSH port

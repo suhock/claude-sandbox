@@ -34,13 +34,15 @@ NETWORKS_CHANGED=false
 NETWORKS_FILE=""
 LAUNCHERS=()
 REMOVE_LAUNCHERS=()
+ADD_ACCOUNT=""
+REMOVE_ACCOUNTS=()
 
 # Menu keys handed out to launchers that do not pin one; 'b' is the Bash entry.
 LAUNCHER_KEY_POOL=(1 2 3 4 5 6 7 8 9 a c d e f g h i j k l m n o p q r s t u v w x y z)
 
 # Container paths the sandbox itself mounts; --mount must not shadow them.
 # /workspace is deliberately absent - it is an ordinary mount, seeded from --workdir.
-RESERVED_MOUNT_TARGETS="/home/claude /home/claude/.claude /home/claude/.claude.json /host-plugins /host-ssh-keys /host-ssh-keys/authorized_keys /etc/ssh/keys /opt/sandbox /init.sh /entrypoint.sh"
+RESERVED_MOUNT_TARGETS="/home/claude /home/claude/.claude /home/claude/.claude.json /host-plugins /host-ssh-keys /host-ssh-keys/authorized_keys /etc/ssh/keys /opt/sandbox /opt/sandbox/accounts /init.sh /entrypoint.sh"
 
 # --- Argument parsing ---
 
@@ -67,6 +69,9 @@ while [ $# -gt 0 ]; do
         --launcher)        LAUNCHERS+=("$2"); shift 2 ;;
         --remove-launcher) REMOVE_LAUNCHERS+=("$2"); shift 2 ;;
         --list-launchers)  ACTION="list-launchers"; shift ;;
+        --add-account)     ADD_ACCOUNT="$2"; ACTION="add-account"; shift 2 ;;
+        --remove-account)  REMOVE_ACCOUNTS+=("$2"); ACTION="remove-account"; shift 2 ;;
+        --list-accounts)   ACTION="list-accounts"; shift ;;
         --picker)      ACTION="picker"; shift ;;
         --copy-ssh-keys) ACTION="copy-ssh-keys"; shift ;;
         --sandbox-dev) SANDBOX_DEV=true; shift ;;
@@ -567,6 +572,95 @@ show_launchers() {
     echo ""
 }
 
+# Account names become token file names, menu labels and tmux window suffixes
+check_account_name() {
+    if ! [[ "$1" =~ ^[a-z0-9][a-z0-9_-]*$ ]]; then
+        echo "Invalid account name '$1'. Use lowercase letters, digits, '-' and '_'" >&2
+        return 1
+    fi
+}
+
+accounts_dir() {
+    echo "$SANDBOX_DIR/$1/accounts"
+}
+
+read_account_token() {
+    local token
+    read -rs -p "Token: " token
+    echo "" >&2
+    printf '%s' "$token" | tr -d '[:space:]'
+}
+
+do_add_account() {
+    local name="$1" token
+    echo ""
+    echo "Paste a token from 'claude setup-token', or press Enter to run it in the sandbox now."
+    token="$(read_account_token)"
+    if [ -z "$token" ]; then
+        init_compose_env "$instance_name"
+        local compose_args
+        read -ra compose_args <<< "$(get_compose_args)"
+        if ! test_sandbox_running "${compose_args[@]}"; then
+            echo "Sandbox not running; starting it to sign in..."
+            sandbox_up "$ALLOCATED_PORT" "$instance_name"
+        fi
+        echo ""
+        echo "Sign in to the account for '$name'; the token is printed at the end."
+        docker compose "${compose_args[@]}" exec -u claude claude bash -lc 'claude setup-token' || true
+        echo ""
+        echo "Paste the token printed above."
+        token="$(read_account_token)"
+    fi
+    if [[ "$token" != sk-ant-* ]]; then
+        echo "That is not a Claude token (expected sk-ant-...); nothing was saved" >&2
+        exit 1
+    fi
+
+    local dir path
+    dir="$(accounts_dir "$instance_name")"
+    mkdir -p "$dir"
+    path="$dir/$name.token"
+    # Swapped in by rename rather than rewritten, so the container never reads a
+    # half-written token through the directory mount
+    (umask 077; printf '%s' "$token" > "$path.tmp")
+    mv -f "$path.tmp" "$path"
+    echo "Saved account: $name"
+
+    # Containers created before accounts existed lack the mount
+    local container="claude-$instance_name-claude-1"
+    if [ -n "$(docker ps -q --filter "name=^$container\$" 2>/dev/null)" ] &&
+        ! docker exec "$container" test -x /usr/local/bin/claude-as -a -d /opt/sandbox/accounts 2>/dev/null; then
+        echo "This sandbox predates accounts; --rebuild it to make them available."
+    fi
+}
+
+do_remove_accounts() {
+    local dir name
+    dir="$(accounts_dir "$instance_name")"
+    for name in "${REMOVE_ACCOUNTS[@]}"; do
+        if [ -f "$dir/$name.token" ]; then
+            rm -f "$dir/$name.token"
+            echo "Removed account: $name"
+        else
+            echo "No account named $name"
+        fi
+    done
+}
+
+show_accounts() {
+    local dir f any=false
+    dir="$(accounts_dir "$1")"
+    echo ""
+    echo "[$1] accounts:"
+    for f in "$dir"/*.token; do
+        [ -s "$f" ] || continue
+        echo "  $(basename "$f" .token)"
+        any=true
+    done
+    [ "$any" = true ] || echo "  (none - Claude uses the sandbox's own /login)"
+    echo ""
+}
+
 resolve_environment() {
     local matched=()
     for env_ in "${VALID_ENVIRONMENTS[@]}"; do
@@ -609,6 +703,9 @@ show_usage() {
     echo "  claude-sandbox --launcher <spec> --environment <name>"
     echo "  claude-sandbox --remove-launcher <label> --environment <name>"
     echo "  claude-sandbox --list-launchers --environment <name>"
+    echo "  claude-sandbox --add-account <name> --environment <name>"
+    echo "  claude-sandbox --remove-account <name> --environment <name>"
+    echo "  claude-sandbox --list-accounts --environment <name>"
     echo "  claude-sandbox --picker"
     echo "  claude-sandbox --copy-ssh-keys"
     echo ""
@@ -626,6 +723,9 @@ show_usage() {
     echo "  --list-mounts      List the directories mounted into the sandbox"
     echo "  --list-networks    List the external Docker networks the gateway is attached to"
     echo "  --list-launchers   List the tmux status bar launch targets"
+    echo "  --add-account      Add a Claude account to launch under (claude setup-token)"
+    echo "  --remove-account   Remove an account by name (repeatable)"
+    echo "  --list-accounts    List the accounts Claude can be launched under"
     echo "  --picker           Open the native sandbox picker (interactive menu)"
     echo "  --copy-ssh-keys    Populate ~/.claude-sandbox/authorized_keys from ~/.ssh"
     echo ""
@@ -812,6 +912,11 @@ init_compose_env() {
         touch "$domains_file"
     fi
 
+    # Account tokens for claude-as; must exist so Docker mounts our directory
+    local accounts="$CLAUDE_STATE_DIR/accounts"
+    [ -f "$accounts" ] && rm -f "$accounts"
+    mkdir -p "$accounts"
+
     # Resolve or allocate SSH port
     local port
     port="$(get_ssh_port "$instance_name")"
@@ -980,7 +1085,7 @@ show_ssh_warnings() {
 # --- Validation ---
 
 # Check exclusive flags
-NON_BUILD_ACTIONS="^(connect|picker|copy-ssh-keys|update-claude|allow-domain|list-domains|list-mounts|list-networks|list-launchers)$"
+NON_BUILD_ACTIONS="^(connect|picker|copy-ssh-keys|update-claude|allow-domain|list-domains|list-mounts|list-networks|list-launchers|add-account|remove-account|list-accounts)$"
 
 if [ "$SANDBOX_DEV" = true ] && [[ "$ACTION" =~ $NON_BUILD_ACTIONS ]] && [ "$ACTION" != "picker" ]; then
     echo "--sandbox-dev can only be used with --start, --rebuild, --restart, or --picker" >&2
@@ -1003,6 +1108,10 @@ if { [ ${#LAUNCHERS[@]} -gt 0 ] || [ ${#REMOVE_LAUNCHERS[@]} -gt 0 ]; } && [[ "$
 fi
 
 # Reject bad specs before any state directory or port is claimed
+if [ -n "$ADD_ACCOUNT" ]; then
+    check_account_name "$ADD_ACCOUNT" || exit 1
+fi
+
 if [ ${#MOUNTS[@]} -gt 0 ]; then
     for spec in "${MOUNTS[@]}"; do
         parse_mount "$spec" || exit 1
@@ -1100,6 +1209,15 @@ case "$ACTION" in
         ;;
     list-launchers)
         show_launchers "$instance_name"
+        ;;
+    add-account)
+        do_add_account "$ADD_ACCOUNT"
+        ;;
+    remove-account)
+        do_remove_accounts
+        ;;
+    list-accounts)
+        show_accounts "$instance_name"
         ;;
     restart)
         init_compose_env "$instance_name"
