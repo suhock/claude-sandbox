@@ -199,6 +199,24 @@ claude-sandbox -Mount .:/workspace
 
 > **Warning:** every mount is host filesystem access granted to an AI agent, with your user's permissions. Mount the narrowest directory that does the job, prefer `:ro` for anything the sandbox only needs to read, and avoid mounting whole drives or your home directory.
 
+#### Mounting from a WSL distro
+
+Bind the directory under the distro's `/mnt/wsl`, which Docker sees as `/run/desktop/mnt/host/wsl`, then mount it from there. This is much faster than a Windows path and doesn't need Docker Desktop's WSL integration.
+
+```bash
+# In the distro, as root (persist via /etc/fstab: /srv/dev /mnt/wsl/mydistro-dev none bind,nofail 0 0)
+mkdir -p /mnt/wsl/mydistro-dev && mount --bind /srv/dev /mnt/wsl/mydistro-dev
+```
+
+```powershell
+claude-sandbox -Mount /run/desktop/mnt/host/wsl/mydistro-dev/myapp:/workspace
+```
+
+- A `/`-rooted source is a path inside Docker's VM, so `claude-sandbox` doesn't check that it exists.
+- The distro must be running with the bind in place when the sandbox starts.
+- Mount a directory *below* the bind point. Without the bind, the start then fails. Mounting the bind point itself would silently give you an empty directory.
+- Files keep their Linux owners, so the distro user should be uid 1000, matching the sandbox's `claude` user.
+
 On Linux, `--mount` and `--remove-mount` are repeatable rather than comma-separated:
 
 ```bash

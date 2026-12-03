@@ -365,8 +365,10 @@ function ConvertTo-Mount([string]$Spec) {
 
     $source = $Matches[1]
     $target = $Matches[2].TrimEnd('/')
+    # A /-rooted source is a path inside Docker's VM (e.g. a WSL distro dir), not a Windows path
+    $vmPath = $source.StartsWith('/')
 
-    if (-not (Test-Path $source)) {
+    if (-not $vmPath -and -not (Test-Path $source)) {
         Write-Error "Mount source does not exist: $source"
         exit 1
     }
@@ -382,7 +384,7 @@ function ConvertTo-Mount([string]$Spec) {
     }
 
     [pscustomobject]@{
-        source   = (Resolve-Path $source).Path.TrimEnd('\', '/')
+        source   = if ($vmPath) { $source.TrimEnd('/') } else { (Resolve-Path $source).ProviderPath.TrimEnd('\', '/') }
         target   = $target
         readOnly = $readOnly
     }
@@ -394,7 +396,7 @@ function New-WorkspaceMount {
         exit 1
     }
     [pscustomobject]@{
-        source   = (Resolve-Path $WorkDir).Path.TrimEnd('\', '/')
+        source   = (Resolve-Path $WorkDir).ProviderPath.TrimEnd('\', '/')
         target   = "/workspace"
         readOnly = $false
     }
@@ -456,7 +458,7 @@ function Write-MountsOverride([object[]]$Mounts) {
 
     $lines = @("services:", "  claude:", "    volumes:")
     foreach ($mount in $Mounts) {
-        if (-not (Test-Path $mount.source)) {
+        if (-not $mount.source.StartsWith('/') -and -not (Test-Path $mount.source)) {
             Write-Host "WARNING: mount source no longer exists: $($mount.source)" -ForegroundColor Yellow
         }
         # Long syntax: no colon-splitting to get wrong, and Docker won't invent a missing source
