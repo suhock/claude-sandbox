@@ -42,7 +42,7 @@ LAUNCHER_KEY_POOL=(1 2 3 4 5 6 7 8 9 a c d e f g h i j k l m n o p q r s t u v w
 
 # Container paths the sandbox itself mounts; --mount must not shadow them.
 # /workspace is deliberately absent - it is an ordinary mount, seeded from --workdir.
-RESERVED_MOUNT_TARGETS="/home/claude /home/claude/.claude /home/claude/.claude.json /host-plugins /host-ssh-keys /host-ssh-keys/authorized_keys /etc/ssh/keys /opt/sandbox /opt/sandbox/accounts /init.sh /entrypoint.sh"
+RESERVED_MOUNT_TARGETS="/home/claude /home/claude/.claude /home/claude/.claude.json /host-ssh-keys /host-ssh-keys/authorized_keys /etc/ssh/keys /opt/sandbox /opt/sandbox/accounts /init.sh /entrypoint.sh"
 
 # --- Argument parsing ---
 
@@ -937,8 +937,6 @@ init_compose_env() {
     export SANDBOX_WORKSPACE="$(basename "$WORKDIR")"
     export HOME="$HOME"
     export CLAUDE_SSH_PORT="$port"
-
-    export HOST_PLUGINS_DIR="$HOME/.claude/plugins"
 
     # SSH authorized keys file
     export SANDBOX_AUTHORIZED_KEYS="$AUTHORIZED_KEYS_FILE"

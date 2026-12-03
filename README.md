@@ -459,15 +459,7 @@ This runs `claude update` inside the instance (starting it first if needed); eit
 
 ### Plugins
 
-Plugins are supported by syncing them from your host machine's Claude Code installation. To use plugins in a sandbox:
-
-1. Install the plugins on your **host** (non-sandboxed) Claude Code instance first.
-2. When a sandbox starts, the entrypoint automatically copies plugin data from `~/.claude/plugins` (mounted read-only) into the container.
-3. Windows paths in plugin metadata are translated to Linux paths automatically.
-
-No additional configuration is needed -- any plugins you have installed on the host will be available inside the sandbox.
-
-> **Why sync instead of install natively?** Most marketplace plugins are hosted on GitHub, which is blocked by the gateway's network rules by default. Copying pre-installed plugins from the host avoids the need to whitelist `github.com`.
+Install plugins from inside the sandbox. They persist in the instance's `~/.claude`. Most marketplaces are hosted on GitHub, so allow it first with [`-AllowDomain`](#one-sandbox-at-runtime).
 
 ## Environments
 
@@ -651,7 +643,7 @@ claude-sandbox/
 │   │   └── bashrc.append     # Sandbox shell init (installed to /opt/sandbox/bashrc.sh, sourced from ~/.bashrc)
 │   └── runtime/
 │       ├── init.sh           # Container init (networking, drops to claude user)
-│       ├── entrypoint.sh     # Container startup (plugin sync, Claude update, SSH, etc.)
+│       ├── entrypoint.sh     # Container startup (Claude update, SSH, etc.)
 │       ├── tmux-picker.sh    # Tmux session attach/create on SSH connect
 │       ├── launcher.sh       # Status bar launch menu; creates new tmux windows
 │       └── claude-as.sh      # Runs Claude under an account's token (installed as claude-as)

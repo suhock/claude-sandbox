@@ -48,7 +48,7 @@ $AuthorizedKeysFile = Join-Path $SandboxDir "authorized_keys"
 # /workspace is deliberately absent - it is an ordinary mount, seeded from -WorkDir.
 $ReservedMountTargets = @(
     "/home/claude", "/home/claude/.claude", "/home/claude/.claude.json",
-    "/host-plugins", "/host-ssh-keys", "/host-ssh-keys/authorized_keys",
+    "/host-ssh-keys", "/host-ssh-keys/authorized_keys",
     "/etc/ssh/keys", "/opt/sandbox", "/opt/sandbox/accounts", "/init.sh", "/entrypoint.sh"
 )
 
@@ -1238,8 +1238,6 @@ function Initialize-ComposeEnvironment([string]$InstanceName) {
     $env:SANDBOX_WORKSPACE = (Split-Path $WorkDir -Leaf)
     $env:HOME = $env:USERPROFILE
     $env:CLAUDE_SSH_PORT = $Port
-
-    $env:HOST_PLUGINS_DIR = Join-Path (Join-Path $env:USERPROFILE ".claude") "plugins"
 
     # SSH authorized keys file — shared across all instances, user-managed
     # Ensure the file exists so Docker mounts a file, not /dev/null
