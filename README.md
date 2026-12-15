@@ -503,6 +503,25 @@ claude-sandbox -Environment php
 - **Allowed domains:** documentation sites for PHP and the major tools/frameworks (static analysis, testing, frameworks) plus read-only package metadata are whitelisted for this environment. See `environments/php/allowed-domains.conf` for the current list.
   - `composer install` resolves dependencies and installs anything already in the read-only host cache above, but **downloading uncached, GitHub-hosted packages will fail** — dist downloads come from GitHub (`codeload.github.com`/`api.github.com`), which is a full read/write host and is intentionally not allowlisted. Add those two domains to `environments/php/allowed-domains.conf` (and `-Rebuild`) if you need working installs of uncached packages, weighing the larger attack surface.
 
+### Android (Kotlin + Gradle)
+
+```powershell
+claude-sandbox -Environment android
+```
+
+- **Image:** `ubuntu:24.04` with OpenJDK 21 (the default `java`, as Android Studio bundles) and 17 (found by Gradle for projects that pin `jvmToolchain(17)`)
+- **Android SDK** at `/opt/android-sdk` (`ANDROID_HOME`): command-line tools, platform-tools, build-tools 36.0.0 (AGP 9.5's default), and platform `android-37.2`, the newest Android 17 release (`compileSdk { version = release(37) { minorApiLevel = 2 } }`), which current Compose libraries require. minSdk/targetSdk 36 for Android 16 needs no extra platform. `adb`, `android`, `sdkmanager`, `avdmanager` and `apkanalyzer` are on `PATH`. The SDK is owned by `claude`, so `sdkmanager` and AGP's on-demand downloads of other platforms work without root. Those downloads live in the container rather than the image, so a recreate fetches them again on the next build. There is no emulator.
+- **Android CLI:** Google's agent-oriented [`android` CLI](https://d.android.com/tools/agents/android-cli) (the successor to `sdkmanager`) is initialized at build time, and its `android-cli` skill is seeded into Claude Code's skills. That gives the in-sandbox Claude project templates (`android create`), Compose `@Preview` rendering to PNG with no device (`android preview`), and screenshots, UI dumps and input on a connected phone (`android screen`/`layout`/`input`). The CLI sends usage metrics unless each command passes `--no-metrics`.
+- **Language server:** JetBrains' [kotlin-lsp](https://github.com/Kotlin/kotlin-lsp) (latest release at build time, with its own JBR) is installed as `kotlin-lsp` and registered with Claude Code's `LSP` tool the same way as the php environment's Phpactor. Its Android Gradle Plugin support is experimental upstream, and it serves diagnostics only on request, so expect navigation, references and hover more than inline errors.
+- **Host Gradle cache, read-only:** `%USERPROFILE%\.gradle\caches` is mounted at `/opt/gradle-ro-cache` and set as `GRADLE_RO_DEP_CACHE`, so dependencies Android Studio already fetched on the host resolve without a download. Anything else goes into the sandbox's own `~/.gradle`; nothing is written back.
+- **Allowed domains:** Google Maven and SDK downloads (`dl.google.com`, `maven.google.com`), Maven Central, the Gradle plugin portal, and the Android, AOSP and Kotlin docs. **`github.com` and `release-assets.githubusercontent.com` are also allowed**, because `services.gradle.org` redirects Gradle wrapper distributions to GitHub release assets. That makes GitHub, a read/write host, reachable from this environment.
+- **Device over wireless debugging:** the sandbox runs its own adb server and connects straight to the phone, which has to be on the host's LAN. mDNS discovery does not cross the gateway, so connect by address:
+  1. Give the phone a fixed address (a DHCP reservation), and turn on **Developer options → Wireless debugging**.
+  2. Allow the phone's address on the instance: `claude-sandbox -AllowDomain 192.168.1.50`. This opens every port on that host, which wireless debugging needs, because its ports are random.
+  3. In the sandbox, pair once with the code from **Pair device with pairing code**: `adb pair 192.168.1.50:<pairing-port> <code>`. Then connect: `adb connect 192.168.1.50:<port>`.
+
+  The pairing key is `~/.android/adbkey` in the home volume, so the phone stays paired across `-Restart` and `-Rebuild`. The connect port changes whenever wireless debugging restarts, so repeat `adb connect` after that. Once connected, `./gradlew installDebug` and `connectedAndroidTest` use it like a USB device.
+
 ### Base (Node.js 22)
 
 ```powershell
@@ -664,6 +683,12 @@ claude-sandbox/
     │   ├── setup-user.sh
     │   └── config/
     │       └── NuGet.Config  # Registers the host cache as a fallback package folder
+    ├── android/              # Kotlin/Android SDK environment
+    │   ├── compose.yml
+    │   ├── allowed-domains.conf
+    │   ├── setup-root.sh
+    │   ├── setup-user.sh     # Runs `android init`, stages its skill
+    │   └── claude-lsp-plugin.json  # Registers kotlin-lsp with Claude Code's LSP tool
     ├── php/                  # PHP multi-version environment
     │   ├── compose.yml
     │   ├── allowed-domains.conf
