@@ -482,8 +482,8 @@ claude-sandbox -Environment dotnet
 claude-sandbox -Environment php
 ```
 
-- **Image:** `ubuntu:24.04` with PHP from Ondřej Surý’s [ondrej/php PPA](https://launchpad.net/~ondrej/+archive/ubuntu/php)
-- **Versions:** `7.4`, `8.0`, `8.1`, `8.2`, `8.3`, `8.4`, `8.5` — all installed side by side (7.4/8.0 are EOL upstream; 8.5 is the current stable)
+- **Image:** `ubuntu:24.04` with PHP from Ondřej Surý’s [packages.sury.org](https://packages.sury.org/php/) (the `ondrej/php` PPA is frozen and no longer updated)
+- **Versions:** `7.4`, `8.0`, `8.1`, `8.2`, `8.3`, `8.4`, `8.5`, `8.6` — all installed side by side (7.4/8.0 are EOL upstream; 8.6 is the current stable, but the default stays on 8.5)
 - Extensions (every version): `xml` (dom/simplexml/xmlwriter — hard-required by PHPUnit and most frameworks), `mbstring`, `curl`, `intl`, `bcmath`, `gmp`, `zip`, `gd`, `imagick`, `tidy`, `soap`, `apcu`, `redis`, `readline`, `pcntl`, plus database drivers for MySQL (`mysqli`/`pdo_mysql`), PostgreSQL (`pgsql`/`pdo_pgsql`) and SQLite (`sqlite3`/`pdo_sqlite`). Common built-ins (`pdo`, `phar`, `tokenizer`, `fileinfo`, `ctype`, …) come with the base packages.
 - Default `php` is 8.5. Call any version directly (`php8.1 script.php`), or switch the default with the `use-php` helper:
 
