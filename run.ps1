@@ -235,7 +235,7 @@ function Show-Usage {
     Write-Host "  -NoCache          With -Rebuild, build without using the Docker layer cache"
     Write-Host "  -Connect          SSH into the container"
     Write-Host "  -UpdateClaude     Update Claude Code in the persistent home volume (no rebuild)"
-    Write-Host "  -AllowDomain      Allow domains through the gateway now (no rebuild, persists)"
+    Write-Host "  -AllowDomain      Allow domains or IPv4 addresses through the gateway now (no rebuild, persists)"
     Write-Host "  -ListDomains      List the domains the gateway currently allows"
     Write-Host "  -ListMounts       List the directories mounted into the sandbox"
     Write-Host "  -ListNetworks     List the external Docker networks the gateway is attached to"

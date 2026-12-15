@@ -718,7 +718,7 @@ show_usage() {
     echo "  --no-cache         With --rebuild, build without using the Docker layer cache"
     echo "  --connect          SSH into the container"
     echo "  --update-claude    Update Claude Code in the persistent home volume (no rebuild)"
-    echo "  --allow-domain     Allow domains through the gateway now (no rebuild, persists)"
+    echo "  --allow-domain     Allow domains or IPv4 addresses through the gateway now (no rebuild, persists)"
     echo "  --list-domains     List the domains the gateway currently allows"
     echo "  --list-mounts      List the directories mounted into the sandbox"
     echo "  --list-networks    List the external Docker networks the gateway is attached to"

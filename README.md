@@ -117,7 +117,7 @@ claude-sandbox -AddFirewallRule [-Environment <name>]
 | `-NoCache`         | With `-Rebuild`, build without the Docker layer cache |
 | `-Connect`         | SSH into the container                                |
 | `-UpdateClaude`    | Update Claude Code in place in the persistent home volume (no image rebuild) |
-| `-AllowDomain`     | Allow domains through the gateway of a running sandbox (see [below](#network-security)) |
+| `-AllowDomain`     | Allow domains or IPv4 addresses through the gateway of a running sandbox (see [below](#network-security)) |
 | `-ListDomains`     | Print the domains the running sandbox's gateway currently allows |
 | `-ListMounts`      | Print the directories mounted into this sandbox (see [below](#mounting-directories)) |
 | `-ListNetworks`    | Print the external Docker networks this sandbox can reach (see [below](#reaching-other-docker-networks)) |
@@ -587,6 +587,8 @@ Environment and global lists are baked into the gateway image, so changes to eit
 Each entry matches the apex domain **and all its subdomains** (e.g. `symfony.com` also covers `cs.symfony.com`). Full-line `#` comments and blank lines are ignored, but **inline comments are not supported** — the loader word-splits unquoted, so `php.net # docs` would treat `#` and `docs` as domains. See `environments/php/allowed-domains.conf` for a worked example.
 
 `-AllowDomain` normalizes what you give it, so pasted URLs and wildcards work (`https://*.example.com/docs` becomes `example.com`), and rejects anything that isn't a domain.
+
+An entry can also be a bare IPv4 address, for a LAN device with no DNS name (`-AllowDomain 192.168.1.50`, or a pasted `192.168.1.50:37123`, whose port is dropped). It goes straight into the gateway's ipset rather than through dnsmasq, and allows **every port** on that host.
 
 > **Warning:** Each domain you add expands the attack surface of the sandbox. An AI agent with network access could exfiltrate code, secrets, or conversation context to any allowed host. Only allow domains you trust and that the environment genuinely needs. Avoid broad wildcards or general-purpose hosts (e.g. `pastebin.com`, `github.com`) unless you fully understand the risk.
 

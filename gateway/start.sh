@@ -11,6 +11,10 @@ if [ -f "$ENV_DOMAINS" ]; then
   cp "$ENV_DOMAINS" /etc/gateway/allowed-domains.d/10-env.conf
 fi
 
+# ipset for allowed destination IPs: filled by dnsmasq for allowed domains, and
+# by allow-domain --apply for allowed IPv4 addresses, so it must exist first.
+ipset create allowed_hosts hash:ip 2>/dev/null || ipset flush allowed_hosts
+
 # Turn every allowlist file into dnsmasq ipset directives. Clear the pidfile
 # first: a container restart keeps /run, and a stale pid could be reused.
 rm -f "$RELOAD_FLAG" "$DNSMASQ_PIDFILE"
@@ -44,9 +48,6 @@ DNSMASQ_PID=$!
 # namespace) doesn't stack duplicates behind the REJECT rules
 iptables -F FORWARD
 iptables -t nat -F POSTROUTING
-
-# ipset for allowed destination IPs (populated dynamically by dnsmasq)
-ipset create allowed_hosts hash:ip 2>/dev/null || ipset flush allowed_hosts
 
 # Find the outbound (default network) interface
 OUTBOUND_IF=$(ip route | awk '/default/{print $5}')
