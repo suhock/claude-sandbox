@@ -201,21 +201,18 @@ claude-sandbox -Mount .:/workspace
 
 #### Mounting from a WSL distro
 
-Bind the directory under the distro's `/mnt/wsl`, which Docker sees as `/run/desktop/mnt/host/wsl`, then mount it from there. This is much faster than a Windows path and doesn't need Docker Desktop's WSL integration.
-
-```bash
-# In the distro, as root (persist via /etc/fstab: /srv/dev /mnt/wsl/mydistro-dev none bind,nofail 0 0)
-mkdir -p /mnt/wsl/mydistro-dev && mount --bind /srv/dev /mnt/wsl/mydistro-dev
-```
+Give the directory's `\\wsl.localhost` path, the one Explorer shows. It mounts the distro's own ext4 filesystem directly, which is much faster than a Windows path, and it doesn't need Docker Desktop's WSL integration.
 
 ```powershell
-claude-sandbox -Mount /run/desktop/mnt/host/wsl/mydistro-dev/myapp:/workspace
+claude-sandbox -Mount \\wsl.localhost\mydistro\srv\dev\myapp:/workspace
 ```
 
-- A `/`-rooted source is a path inside Docker's VM, so `claude-sandbox` doesn't check that it exists.
-- The distro must be running with the bind in place when the sandbox starts.
-- Mount a directory *below* the bind point. Without the bind, the start then fails. Mounting the bind point itself would silently give you an empty directory.
+- `\\wsl$\mydistro\...` and forward slashes work too.
+- Every time it starts the sandbox, `claude-sandbox` runs `wsl.exe -d <distro> -u root` and bind-mounts the directory onto `/mnt/wsl/claude-sandbox/` in the distro. That directory is shared by every WSL2 distro and Docker's VM, so Docker can mount it from there. The distro starts if it isn't running, and nothing needs setting up inside it.
+- The start stops with an error if the directory doesn't exist or the bind doesn't take. It never starts the sandbox with an empty mount in place of your files.
+- Don't make your own bind under `/mnt/wsl` permanent through `/etc/fstab`. At boot it can run before WSL mounts `/mnt/wsl`, which then hides it.
 - Files keep their Linux owners, so the distro user should be uid 1000, matching the sandbox's `claude` user.
+- A `/`-rooted source, such as `/run/desktop/mnt/host/wsl/...`, is still accepted as a raw path inside Docker's VM. `claude-sandbox` doesn't check or bind it.
 
 On Linux, `--mount` and `--remove-mount` are repeatable rather than comma-separated:
 

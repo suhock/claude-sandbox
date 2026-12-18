@@ -253,6 +253,7 @@ function Show-Usage {
     Write-Host "                (default: current directory)"
     Write-Host "  -SshPort      SSH port (default: auto-assigned)"
     Write-Host "  -Mount        Directory to mount: <host-path>:<container-path>[:ro]"
+    Write-Host "                (a \\wsl.localhost\<distro>\<path> host path mounts natively from WSL)"
     Write-Host "  -RemoveMount  Drop a mount by its container path (including /workspace)"
     Write-Host "  -Network      External Docker network to attach the gateway to, by name"
     Write-Host "  -RemoveNetwork  Detach the gateway from a network by name"
@@ -365,10 +366,12 @@ function ConvertTo-Mount([string]$Spec) {
 
     $source = $Matches[1]
     $target = $Matches[2].TrimEnd('/')
-    # A /-rooted source is a path inside Docker's VM (e.g. a WSL distro dir), not a Windows path
+    # A \\wsl.localhost\<distro>\... source is bound under /mnt/wsl at start (see Mount-WslSources)
+    $wsl = ConvertTo-WslSource $source
+    # A /-rooted source is a path inside Docker's VM, not a Windows path
     $vmPath = $source.StartsWith('/')
 
-    if (-not $vmPath -and -not (Test-Path $source)) {
+    if (-not $wsl -and -not $vmPath -and -not (Test-Path $source)) {
         Write-Error "Mount source does not exist: $source"
         exit 1
     }
@@ -384,9 +387,96 @@ function ConvertTo-Mount([string]$Spec) {
     }
 
     [pscustomobject]@{
-        source   = if ($vmPath) { $source.TrimEnd('/') } else { (Resolve-Path $source).ProviderPath.TrimEnd('\', '/') }
+        source   = if ($wsl) { $wsl.Source } elseif ($vmPath) { $source.TrimEnd('/') } else { (Resolve-Path $source).ProviderPath.TrimEnd('\', '/') }
         target   = $target
         readOnly = $readOnly
+    }
+}
+
+# Parses \\wsl.localhost\<distro>\<path> (or \\wsl$\..., either slash); $null for any other source
+function ConvertTo-WslSource([string]$Source) {
+    if ($Source -notmatch '^[\\/]{2}wsl(\.localhost|\$)[\\/]([^\\/]+)(.*)$') { return $null }
+    $distro = $Matches[2]
+    $path = ($Matches[3] -replace '\\', '/').TrimEnd('/')
+
+    if ($distro -notmatch '^[A-Za-z0-9._-]+$') {
+        Write-Error "Invalid WSL distro name '$distro' in mount source $Source"
+        exit 1
+    }
+    if (-not $path) {
+        Write-Error "Mount a directory inside the distro, not its root: $Source"
+        exit 1
+    }
+
+    $hash = [System.BitConverter]::ToString(
+        [System.Security.Cryptography.SHA256]::Create().ComputeHash(
+            [System.Text.Encoding]::UTF8.GetBytes("$($distro.ToLower()):$path")
+        )
+    ).Replace('-', '').Substring(0, 8).ToLower()
+    $slug = (("$($distro.ToLower())-" + ($path -split '/')[-1]) -creplace '[^A-Za-z0-9._-]+', '-').Trim('-')
+
+    [pscustomobject]@{
+        Distro   = $distro
+        Path     = $path
+        Source   = "\\wsl.localhost\$distro" + $path.Replace('/', '\')
+        BindPath = "claude-sandbox/$slug-$hash"
+    }
+}
+
+function ConvertTo-ShellQuoted([string]$Value) {
+    "'" + ($Value -replace "'", "'\''") + "'"
+}
+
+# Runs in the distro as root. Compares device:inode rather than trusting findmnt, which
+# also lists a bind that the /mnt/wsl tmpfs was mounted over and so hides.
+$WslBindScript = @'
+mountpoint -q /mnt/wsl || { echo "claude-sandbox: /mnt/wsl is not mounted in $D" >&2; exit 1; }
+rc=0
+bind() {
+    [ -d "$1" ] || { echo "claude-sandbox: $1 is not a directory in $D" >&2; return 1; }
+    want=$(stat -L -c %d:%i "$1")
+    [ "$(stat -c %d:%i "$2" 2>/dev/null)" = "$want" ] && return 0
+    new=
+    if [ ! -d "$2" ]; then mkdir -p "$2" || return 1; new=1; fi
+    if ! mount --bind "$1" "$2"; then
+        [ -n "$new" ] && rmdir "$2"
+        return 1
+    fi
+    [ "$(stat -c %d:%i "$2")" = "$want" ] || { echo "claude-sandbox: binding $1 to $2 did not take" >&2; return 1; }
+}
+'@
+
+# Binds each WSL source onto /mnt/wsl, which every WSL2 distro and Docker's VM share,
+# so Docker can mount it as /run/desktop/mnt/host/wsl/... Idempotent; run before every up.
+function Mount-WslSources([object[]]$Mounts) {
+    $byDistro = [ordered]@{}
+    foreach ($mount in $Mounts) {
+        $wsl = ConvertTo-WslSource $mount.source
+        if (-not $wsl) { continue }
+        if (-not $byDistro.Contains($wsl.Distro)) { $byDistro[$wsl.Distro] = @() }
+        $byDistro[$wsl.Distro] += $wsl
+    }
+    if ($byDistro.Count -eq 0) { return }
+
+    if (-not (Get-Command wsl.exe -ErrorAction SilentlyContinue)) {
+        Write-Error "WSL mount sources need wsl.exe, which was not found"
+        exit 1
+    }
+
+    foreach ($distro in $byDistro.Keys) {
+        $lines = @("D=$(ConvertTo-ShellQuoted $distro)", $WslBindScript.Replace("`r`n", "`n"))
+        foreach ($wsl in $byDistro[$distro]) {
+            $lines += "bind $(ConvertTo-ShellQuoted $wsl.Path) $(ConvertTo-ShellQuoted "/mnt/wsl/$($wsl.BindPath)") || rc=1"
+        }
+        $lines += 'exit $rc'
+
+        # base64 survives both wsl.exe's argument handling and Windows PowerShell's quoting
+        $b64 = [Convert]::ToBase64String((New-Object System.Text.UTF8Encoding($false)).GetBytes(($lines -join "`n") + "`n"))
+        & wsl.exe -d $distro -u root --exec sh -c "echo $b64 | base64 -d | sh"
+        if ($LASTEXITCODE -ne 0) {
+            Write-Error "Could not bind the mount sources in WSL distro $distro"
+            exit 1
+        }
     }
 }
 
@@ -458,13 +548,15 @@ function Write-MountsOverride([object[]]$Mounts) {
 
     $lines = @("services:", "  claude:", "    volumes:")
     foreach ($mount in $Mounts) {
-        if (-not $mount.source.StartsWith('/') -and -not (Test-Path $mount.source)) {
+        $wsl = ConvertTo-WslSource $mount.source
+        $source = if ($wsl) { "/run/desktop/mnt/host/wsl/$($wsl.BindPath)" } else { $mount.source.Replace('\', '/') }
+        if (-not $wsl -and -not $mount.source.StartsWith('/') -and -not (Test-Path $mount.source)) {
             Write-Host "WARNING: mount source no longer exists: $($mount.source)" -ForegroundColor Yellow
         }
         # Long syntax avoids colon-splitting; create_host_path must be explicit or compose
         # falls back to legacy Binds, which silently create a missing source as an empty dir
         $lines += "      - type: bind"
-        $lines += "        source: $($mount.source.Replace('\', '/') | ConvertTo-Json)"
+        $lines += "        source: $($source | ConvertTo-Json)"
         $lines += "        target: $($mount.target | ConvertTo-Json)"
         if ($mount.readOnly) { $lines += "        read_only: true" }
         $lines += "        bind:"
@@ -1266,6 +1358,7 @@ function Invoke-SandboxBuild([hashtable]$ctx) {
 
 function Invoke-SandboxUp([hashtable]$ctx) {
     Ensure-Picker
+    Mount-WslSources (Get-InstanceMounts $ctx.InstanceName)
     docker compose @($ctx.ComposeArgs) up -d
     Wait-ForSshd $ctx.Port
     Show-ConnectionInfo $ctx.InstanceName $ctx.Port
