@@ -283,14 +283,16 @@ write_mounts_override() {
         [ -e "$src" ] || yellow "WARNING: mount source no longer exists: $src"
     done < <(jq -r '(.mounts // [])[] | .source' "$config")
 
-    # Long syntax: no colon-splitting to get wrong, and Docker won't invent a missing source
+    # Long syntax avoids colon-splitting; create_host_path must be explicit or compose
+    # falls back to legacy Binds, which silently create a missing source as an empty dir
     {
         echo "services:"
         echo "  claude:"
         echo "    volumes:"
         jq -r '(.mounts // [])[] |
             "      - type: bind\n        source: \(.source | @json)\n        target: \(.target | @json)" +
-            (if .readOnly then "\n        read_only: true" else "" end)' "$config"
+            (if .readOnly then "\n        read_only: true" else "" end) +
+            "\n        bind:\n          create_host_path: false"' "$config"
     } > "$file"
 
     MOUNTS_FILE="$file"

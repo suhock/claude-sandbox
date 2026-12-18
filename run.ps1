@@ -461,11 +461,14 @@ function Write-MountsOverride([object[]]$Mounts) {
         if (-not $mount.source.StartsWith('/') -and -not (Test-Path $mount.source)) {
             Write-Host "WARNING: mount source no longer exists: $($mount.source)" -ForegroundColor Yellow
         }
-        # Long syntax: no colon-splitting to get wrong, and Docker won't invent a missing source
+        # Long syntax avoids colon-splitting; create_host_path must be explicit or compose
+        # falls back to legacy Binds, which silently create a missing source as an empty dir
         $lines += "      - type: bind"
         $lines += "        source: $($mount.source.Replace('\', '/') | ConvertTo-Json)"
         $lines += "        target: $($mount.target | ConvertTo-Json)"
         if ($mount.readOnly) { $lines += "        read_only: true" }
+        $lines += "        bind:"
+        $lines += "          create_host_path: false"
     }
 
     # Compose (Go YAML) chokes on a BOM, which Windows PowerShell's -Encoding UTF8 would write
